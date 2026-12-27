@@ -1,0 +1,3 @@
+# 受管文本统一 LF：Windows 新克隆（core.autocrlf=true）也不改写换行，
+# 测试与安装清单的规范哈希才稳定。已有工作树需重新检出才会变回 LF。
+* text=auto eol=lf

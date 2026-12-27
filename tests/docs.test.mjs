@@ -1,0 +1,520 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { KIT } from './helpers.mjs';
+import { parseFrontmatter } from '../.trail/lib/util.mjs';
+import { helpText } from '../.trail/lib/commands.mjs';
+
+const SKILL_NAMES = [
+  'trail-think',
+  'trail-build',
+  'trail-check',
+  'trail-finish',
+  'trail-continue',
+  'trail-resume',
+  'trail-recall',
+  'trail-review',
+  'trail-debug',
+  'trail-gotchas',
+];
+
+const read = (...parts) => fs.readFileSync(path.join(KIT, ...parts), 'utf8');
+// 以 LF 规范化后的字节计；Windows autocrlf checkout 不应让文档预算测试变红。
+const bytesOf = (text) => Buffer.byteLength(text.replace(/\r\n/g, '\n'));
+// B6：预算 = 十份技能加 reviewer 参考的实测字节 + 不超过 150 字节余量，且低于 25,400。
+const SKILL_DOCS_BUDGET = 25380;
+// AC-5：有子代理时主 agent 只读 think + continue + finish；旧六技能路径为 9,422 字符。
+const MAIN_PATH_BUDGET = 6500;
+const AGENTS_SNIPPET_BUDGET = 2460;
+
+test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律', () => {
+  let total = 0;
+  const skillText = {};
+  for (const name of SKILL_NAMES) {
+    const content = read('.agents', 'skills', name, 'SKILL.md');
+    skillText[name] = content;
+    const { data } = parseFrontmatter(content);
+    assert.equal(data.name, name);
+    assert.ok(data.description && data.description.length > 0);
+    assert.ok(data.description.length <= 240, `${name} description 太长`);
+    total += bytesOf(content);
+  }
+  total += bytesOf(read('.agents', 'skills', 'trail-check', 'references', 'reviewer.md'));
+  assert.ok(SKILL_DOCS_BUDGET < 25400, `SKILL_DOCS_BUDGET 必须低于 25400：${SKILL_DOCS_BUDGET}`);
+  assert.ok(total <= SKILL_DOCS_BUDGET, `skill docs 回涨：${total} bytes > ${SKILL_DOCS_BUDGET}`);
+  assert.ok(SKILL_DOCS_BUDGET - total <= 150, `SKILL_DOCS_BUDGET 余量超过 150 字节：${SKILL_DOCS_BUDGET - total}`);
+
+  // AC-5 主路径字符预算：think + continue + finish ≤ 6,500 字符。
+  let mainChars = 0;
+  for (const name of ['trail-think', 'trail-continue', 'trail-finish']) mainChars += [...skillText[name]].length;
+  assert.ok(mainChars <= MAIN_PATH_BUDGET, `主路径字符数回涨：${mainChars} > ${MAIN_PATH_BUDGET}`);
+
+  const snippet = read('.trail', 'templates', 'AGENTS.snippet.md');
+  assert.ok(bytesOf(snippet) <= AGENTS_SNIPPET_BUDGET, `AGENTS.snippet 回涨：${bytesOf(snippet)} bytes > ${AGENTS_SNIPPET_BUDGET}`);
+  // B7：resume 只在需要上次上下文且本轮没有续接卡时才运行；续接优先用当轮面包屑，否则 trail next。
+  assert.match(snippet, /需要上次任务上下文且本轮无续接卡（DSH 无文本钩子或卡片被截断）才运行 `node \.trail\/trail\.mjs resume`（只读）/);
+  assert.doesNotMatch(snippet, /先运行 `node \.trail\/trail\.mjs resume`/);
+  assert.match(snippet, /共享技能 10 个/);
+  assert.match(snippet, /批准前不改代码/);
+  assert.match(snippet, /已 `npm link` 时可用全局 `trail <命令>`/);
+  assert.match(snippet, /默认直接做/);
+  assert.match(snippet, /不加载整套流程、不建任务、不写多余报告/);
+  assert.match(snippet, /不再调用其他 trail 命令或翻 Trail 源码/);
+  assert.match(snippet, /用户“定了\/确认\/更正\/以后\/默认”等长期规则/);
+  assert.match(snippet, /即使说先别写代码或只分析差距，也\*\*先落盘再答复\*\*/);
+  assert.match(snippet, /负责的现有文档/);
+  assert.match(snippet, /只记确认的规则/);
+  assert.match(snippet, /临时决定留任务/);
+  assert.match(snippet, /\.trail\/INDEX\.md/);
+  assert.match(snippet, /有子代理能力时主 agent 按 `trail-continue` 派发独立子代理/);
+  assert.match(snippet, /只读 think\/continue\/finish/);
+  assert.match(snippet, /不改写 worker 报告/);
+  assert.match(snippet, /worker 不再派生/);
+  assert.match(snippet, /主 agent 降级审查（非独立）/);
+  assert.doesNotMatch(snippet, /新需求\/改行为：加载/);
+  assert.match(snippet, /手动总结已解决的坑用 `trail-gotchas`/);
+  assert.match(snippet, /无需活跃任务或 check/);
+  for (const name of SKILL_NAMES) {
+    assert.ok(snippet.includes(name), `AGENTS.snippet 缺少 ${name} 路由`);
+  }
+  assert.match(snippet, /\/trail-continue/);
+  for (const trigger of ['继续', '接着做', '推进下一步']) assert.ok(snippet.includes(trigger), `AGENTS.snippet 缺少续接触发词：${trigger}`);
+  assert.match(snippet, /当轮面包屑有机器建议且此后没有新的写盘\/阶段操作就直接用/);
+  assert.match(snippet, /运行只读 `trail next`/);
+  assert.match(snippet, /不用 `state\.next` 路由，它只是人读备注/);
+  assert.match(snippet, /每次阶段交接后重新判定/);
+  assert.match(snippet, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/);
+  assert.match(snippet, /`trail-resume` 只复述，不自动推进/);
+  assert.match(snippet, /不自动批准、新建任务或提交/);
+  assert.match(snippet, /收尾提交须用户当轮明确同意，「继续」不算/);
+
+  // B1：trail-continue 是主 agent 唯一的编排入口，带派发表、停点、返工、无子代理降级与 A5 恢复。
+  const continueSkill = skillText['trail-continue'];
+  const continueFm = parseFrontmatter(continueSkill).data;
+  assert.deepEqual(Object.keys(continueFm).sort(), ['description', 'name'], 'trail-continue frontmatter 只能有 name + description');
+  assert.equal(continueFm.name, 'trail-continue');
+  assert.ok(continueFm.description.length <= 240, 'trail-continue description 太长');
+  for (const trigger of ['继续', '接着做', '推进下一步', '/trail-continue']) {
+    assert.ok(continueFm.description.includes(trigger), `trail-continue description 缺触发词：${trigger}`);
+  }
+  // B2：当轮面包屑新鲜时直接用；没有/截断/交接之后才运行 next。
+  assert.match(continueSkill, /本轮面包屑有「建议：动作（是否需要人）：原因」且此后没有新的写盘\/阶段操作 → 直接用，不重复运行 `next`/);
+  assert.match(continueSkill, /没有当轮面包屑（DSH 无文件式 hook）、被截断，或刚完成写盘\/交接 → 运行 `node \.trail\/trail\.mjs next`（只读）/);
+  assert.match(continueSkill, /每次 worker 返回或阶段交接后重新运行 `next`/);
+  assert.match(continueSkill, /一次调用推进到下一个需要人的门/);
+  assert.match(continueSkill, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/);
+  assert.match(continueSkill, /主 agent 只读 `trail-think`\/`trail-continue`\/`trail-finish`/);
+  assert.match(continueSkill, /不加载、不实现、不改写报告/);
+  assert.match(continueSkill, /worker 不再派生/);
+  assert.match(continueSkill, /DSH 用 `subagent`（不用 `subagent_fork`）/);
+  assert.match(continueSkill, /ZCode 用 `trail-builder`\/`trail-checker`\/`trail-reviewer`/);
+  // 派发表每一行都要写清传给谁、只传什么、收回什么。
+  const dispatchRows = continueSkill.split(/\r?\n/).filter((l) => /^\| `trail-(?:build|check|review)` \|/.test(l));
+  assert.equal(dispatchRows.length, 3, '派发表应有 build/check/review 三行');
+  const [buildRow, checkRow, reviewRow] = dispatchRows;
+  assert.match(buildRow, /独立 builder/);
+  assert.match(buildRow, /任务 id、角色 builder、技能路径 `\.agents\/skills\/trail-build\/SKILL\.md`、阶段\/返工类型[^|]*任务目录 `\.trail\/tasks\/<id>\/`/);
+  assert.match(buildRow, /不传主会话推理/);
+  assert.match(buildRow, /结论、改动路径、阻塞项、建议下一步/);
+  assert.match(checkRow, /独立 checker/);
+  assert.match(checkRow, /任务 id、角色 checker、技能路径 `\.agents\/skills\/trail-check\/SKILL\.md`、阶段\/返工类型[^|]*任务目录/);
+  assert.match(checkRow, /结论、报告路径、阻塞项、建议下一步/);
+  assert.match(reviewRow, /独立 reviewer/);
+  assert.match(reviewRow, /主 agent 先 `trail review --prepare`/);
+  assert.match(reviewRow, /任务 id、角色 reviewer、技能路径 `\.agents\/skills\/trail-review\/SKILL\.md`、阶段\/返工类型[^|]*任务目录与 `review-pack\.md`/);
+  assert.match(reviewRow, /结论、报告路径、阻塞项、建议下一步/);
+  assert.match(continueSkill, /`trail-think` \/ `trail-finish` \/ `wait-approval` \/ `blocked` \/ `idle` \| 主 agent 自己加载执行或停下处理/);
+  // 无子代理时仍给完整降级路径和阶段边界。
+  assert.match(continueSkill, /无子代理能力时，主 agent 加载并执行对应阶段技能，阶段边界不变/);
+  assert.match(continueSkill, /check 不改源码、只写 `check\.md`；review 只读、只写 `review\.md`/);
+  assert.match(continueSkill, /主 agent 降级审查（非独立）/);
+  assert.match(continueSkill, /不得伪称独立/);
+  // 失败返工、旧批准/回执失效与 A5 恢复。
+  assert.match(continueSkill, /失败由 `next` 判定/);
+  assert.match(continueSkill, /未通过就按 `next` 回 build，修复后重验、重检/);
+  assert.match(continueSkill, /主 agent 重新 `trail review --prepare` 后 scoped 复审换回执/);
+  assert.match(continueSkill, /旧证据、check 回执与评审目标失效/);
+  assert.match(continueSkill, /批准范围变化或旧任务缺 `approved_scope`/);
+  assert.match(continueSkill, /旧检查与评审不沿用/);
+  assert.match(continueSkill, /漏 checkpoint 的恢复/);
+  assert.match(continueSkill, /builder 明确报告完成而 `next` 仍是 `trail-build`/);
+  assert.match(continueSkill, /核对 `progress\.md` 与磁盘成果/);
+  assert.match(continueSkill, /checkpoint --stage check --next "跑完整验证并写检查报告"/);
+  assert.match(continueSkill, /不要把已完成的 build 原样重派/);
+  assert.match(continueSkill, /不得凭一句自述改阶段/);
+  // 停点与边界。
+  assert.match(continueSkill, /无活跃任务按 `idle` 停下，不接管普通请求、不新建任务/);
+  assert.match(continueSkill, /「继续」不等于批准/);
+  assert.match(continueSkill, /`\/trail-continue`、「继续」不等于授权提交/);
+  assert.match(continueSkill, /不自动批准 brief、不自动新建任务、不自动提交/);
+  assert.match(continueSkill, /主根指向 worktree 时切到该目录，不代它推进/);
+  // continue 不复制 check/review 的详细判定条件。
+  assert.doesNotMatch(continueSkill, /Verdict|changes-required|未关闭 Blocker|AC 覆盖|openBlocking/);
+  const continueCommand = read('.zcode', 'commands', 'trail-continue.md');
+  const continueCmdFm = parseFrontmatter(continueCommand).data;
+  assert.match(String(continueCmdFm.description || ''), /trail-continue/);
+  assert.match(String(continueCmdFm.description || ''), /主 agent/);
+  assert.ok(continueCmdFm['argument-hint'], 'trail-continue 命令缺 argument-hint');
+  assert.match(continueCommand, /加载并执行技能 `trail-continue`，然后处理下面的请求：/);
+  assert.match(continueCommand, /\$ARGUMENTS/);
+  assert.ok(bytesOf(continueCommand) < 500, `trail-continue 命令应保持薄入口：${bytesOf(continueCommand)} bytes`);
+  assert.doesNotMatch(continueCommand, /Verdict|changes-required|未关闭 Blocker/);
+
+  // 第 9 个共享技能：只在用户明确要求时回顾当前对话，只把已解决且有依据的坑追加进 journal。
+  const gotchasSkill = skillText['trail-gotchas'];
+  assert.deepEqual(Object.keys(parseFrontmatter(gotchasSkill).data).sort(), ['description', 'name'], 'trail-gotchas frontmatter 只能有 name + description');
+  assert.match(gotchasSkill, /description: "用户手动总结当前对话已解决且有依据的坑时用/);
+  assert.match(gotchasSkill, /用户明确要求时回顾当前对话/);
+  assert.match(gotchasSkill, /无需活跃 Trail 任务、brief 或 check/);
+  assert.match(gotchasSkill, /不自动触发\/不监听对话\/不新增 CLI 命令/);
+  assert.match(gotchasSkill, /不替代 `pitfalls\.md`\/`trail-debug`\/`trail-finish` 或 Quick/);
+  assert.match(gotchasSkill, /不改 `trail verify`\/`trail close` 硬门/);
+  assert.match(gotchasSkill, /已解决：根因已定位，修复\/绕过已验证；未解决或猜测的不写/);
+  assert.match(gotchasSkill, /有依据：证据取自当前对话的命令、测试、日志、文件:行号或用户确认；推断必须标「未验证」，不能写成已确认根因/);
+  assert.match(gotchasSkill, /无合格内容：说「没有可沉淀的坑」，不写 journal，不凑条目/);
+  assert.match(gotchasSkill, /`node \.trail\/trail\.mjs recall "<关键词>"` 搜标题与根因；已有同一条不重复贴/);
+  assert.match(gotchasSkill, /只追加\*\*到 `\.trail\/journal\/YYYY-MM\.md`/);
+  assert.match(gotchasSkill, /按条目日期取月；缺就创建，新文件带 `# Trail Journal · YYYY-MM` 标题/);
+  assert.match(gotchasSkill, /不改不删旧条目；与前文空一行，结尾留换行/);
+  assert.match(gotchasSkill, /每条六项：标题、现象\/触发、根因、解决、下次避免、证据/);
+  assert.match(gotchasSkill, /## YYYY-MM-DD · gotcha · <标题>/);
+  for (const field of ['现象/触发', '根因', '解决', '下次避免', '证据']) {
+    assert.match(gotchasSkill, new RegExp(`^- ${field}：`, 'm'), `trail-gotchas 缺固定字段：${field}`);
+  }
+  assert.match(gotchasSkill, /不抄对话原文或整段日志；不写密钥\/token\/cookie\/密码\/隐私/);
+  assert.match(gotchasSkill, /证据只留最短脱敏摘录，不能脱敏就不写/);
+  assert.match(gotchasSkill, /不改任务状态，不手改 `NOW\.md`，不运行 `trail close`/);
+  assert.match(gotchasSkill, /不 `git commit`、不自动提交/);
+  assert.match(gotchasSkill, /不自动晋升到 README\/AGENTS\/规范/);
+  assert.match(gotchasSkill, /报告写入路径、每条标题与未验证点；提交\/晋升由用户决定/);
+  const gotchasCommand = read('.zcode', 'commands', 'trail-gotchas.md');
+  const gotchasCmdFm = parseFrontmatter(gotchasCommand).data;
+  assert.match(String(gotchasCmdFm.description || ''), /trail-gotchas/);
+  assert.ok(gotchasCmdFm['argument-hint'], 'trail-gotchas 命令缺 argument-hint');
+  assert.match(gotchasCommand, /加载并执行技能 `trail-gotchas`，然后处理下面的请求：/);
+  assert.match(gotchasCommand, /\$ARGUMENTS/);
+  assert.ok(bytesOf(gotchasCommand) < 500, `trail-gotchas 命令应保持薄入口：${bytesOf(gotchasCommand)} bytes`);
+  assert.doesNotMatch(gotchasCommand, /## YYYY-MM-DD · gotcha/);
+
+  const build = skillText['trail-build'];
+  const check = skillText['trail-check'];
+  const think = skillText['trail-think'];
+  const finishSkill = skillText['trail-finish'];
+  const reviewSkill = skillText['trail-review'];
+  const reviewer = read('.agents', 'skills', 'trail-check', 'references', 'reviewer.md');
+  const resume = skillText['trail-resume'];
+  const debug = skillText['trail-debug'];
+  const recallSkill = skillText['trail-recall'];
+  assert.match(think, /纯规则讨论不建任务/);
+  assert.match(think, /普通直接做（见 AGENTS）/);
+  assert.match(think, /用户确认\/更正长期规则时按 AGENTS 立即写入文档\/INDEX/);
+  assert.match(think, /description: "用户要计划\/建 Trail 任务/);
+  assert.doesNotMatch(think, /description: "要加功能、改行为/);
+  // A4/A8：不再推荐脏树优先 worktree；显式高级选项与空 checks 提醒。
+  assert.doesNotMatch(think, /脏树优先/);
+  assert.match(think, /`--worktree` 是显式高级选项/);
+  assert.match(think, /从 HEAD 建独立工作树/);
+  assert.match(think, /之后在该目录工作，不自动合并或清理/);
+  assert.match(think, /`config\.checks` 为空时 `new` 会警告/);
+  assert.match(think, /先配置检查命令或临时 `trail verify --cmd "\.\.\."`/);
+  // B7：think 也不无条件先跑 resume。
+  assert.match(think, /需要上次上下文且本轮无续接卡时运行 `node \.trail\/trail\.mjs resume`（只读）/);
+  assert.match(think, /之后运行 `trail next` 或按 `trail-continue` 推进/);
+  assert.match(think, /`--note` 必填非空/);
+
+  assert.match(build, /description: "开始或继续已批准的 Trail 任务时用/);
+  assert.match(check, /description: "有活跃 Trail 任务、实现完成时用/);
+  assert.match(finishSkill, /description: "有活跃 Trail 任务、检查通过并准备收尾时用/);
+  const resumeFm = parseFrontmatter(resume).data;
+  assert.deepEqual(Object.keys(resumeFm).sort(), ['description', 'name'], 'trail-resume frontmatter 只能有 name + description');
+  assert.match(String(resumeFm.description || ''), /上次做到哪/);
+  assert.doesNotMatch(String(resumeFm.description || ''), /继续|接着做|推进下一步/, 'trail-resume description 不应再以续接为触发词');
+  assert.match(resume, /只读复述/);
+  assert.match(resume, /不自动推进/);
+  assert.match(resume, /只读运行|只读、只复述/);
+  assert.match(resume, /不加载阶段技能/);
+  assert.match(resume, /把 `state\.next` 只当人读备注/);
+  assert.doesNotMatch(resume, /继续|接着做|推进下一步/, 'trail-resume 正文不再承接续接触发');
+  assert.doesNotMatch(resume, /trail-(?:build|check|finish|review|continue)/, 'trail-resume 正文不再分派阶段技能');
+  assert.doesNotMatch(resume, /按状态走|派 build 子代理|派 check 子代理|确认后按状态/);
+  assert.doesNotMatch(resume, /description: "新会话或/);
+  assert.match(resume, /普通请求默认直接做（见 AGENTS）/);
+  assert.doesNotMatch(resume, /触发：新会话开始/);
+  assert.match(resume, /项目规则先看 `\.trail\/INDEX\.md` 的入口/);
+  assert.match(resume, /无活跃任务看最近归档摘要与 journal/);
+  const resumeCommand = read('.zcode', 'commands', 'trail-resume.md');
+  assert.match(resumeCommand, /加载并执行技能 `trail-resume`/);
+  assert.doesNotMatch(parseFrontmatter(resumeCommand).data.description, /继续|接着做|推进下一步/, 'ZCode trail-resume 薄命令不应再以续接为触发词');
+
+  // B1：build/check/review 是 worker 入口；主代理派发与循环规则回到 trail-continue。
+  for (const [name, text] of [['build', build], ['check', check], ['review', reviewSkill]]) {
+    assert.match(text, /^主代理有子代理时按 `trail-continue` 派发，不自己执行；无子代理时主代理以同样角色执行；worker 不再派生/m, `${name} 缺 worker 入口声明`);
+    assert.doesNotMatch(text, /必须派发独立|主 agent 必须派|派 build 子代理|重新派 check|主 agent 派 build/, `${name} 不应保留主 agent 派发规则`);
+  }
+  // worker 执行纪律留在 build。
+  assert.match(build, /先全仓搜[^\n]*调用方和现有测试/);
+  assert.match(build, /rg -n "<符号>"/);
+  assert.doesNotMatch(build, /-- src tests/);
+  assert.match(build, /每个命中的既有测试先打开、先跑/);
+  assert.match(build, /不在批准范围[^\n]*改调用方保留旧行为/);
+  assert.match(build, /确需改旧测试预期须记 decisions 并获用户批准/);
+  assert.match(build, /失败测试[^\n]*（红）[^\n]*再改到绿/);
+  assert.match(build, /全量配置检查统一走 `trail verify`/);
+  assert.match(build, /收口 verify 前先跑 typecheck/);
+  assert.match(build, /--quiet/);
+  assert.match(build, /最小可观察接缝（纯函数\/公共接口）/);
+  assert.match(build, /不绑 DOM 或第三方组件内部/);
+  assert.match(build, /同一测试\/断言连续 3 次修不过就停，不再叠补丁；先查测试是否绑实现细节，简化测试或换最小可观察接缝，或交证据/);
+  assert.match(build, /按项目布局调整/);
+  assert.match(build, /approved_scope/);
+  assert.match(build, /check\.md`\/`review\.md` 回执/);
+  assert.match(build, /不加载 `trail-check`、不写 `check\.md`\/`review\.md`、不跑最终 `trail verify`、不提交/);
+  assert.match(build, /结论、改动路径、阻塞项与建议下一步交回主 agent/);
+  assert.match(debug, /同一测试\/断言连续 3 次修不过就停\*\*：先查是否绑实现细节，简化测试\/换接缝，或交已确认证据、排除的假设、怀疑的架构问题，不叠补丁/);
+  assert.match(debug, /最小可观察接缝/);
+  assert.match(debug, /不绑 DOM 内部/);
+  // check 的验证、AC 与回执纪律。
+  assert.match(check, /只读源码与测试，不改源码\/测试\/配置、不修代码，只写 `check\.md`/);
+  assert.match(check, /失败写进报告返回主 agent，由 build 修复后重检/);
+  assert.match(check, /先读对应日志[^\n]*完整 `trail verify` 一次/);
+  assert.match(check, /某项失败即停[^\n]*--all/);
+  assert.match(check, /trail-check` 机器回执/);
+  assert.match(check, /须重验并更新到最新通过 Run/);
+  assert.match(check, /目标测试[^\n]*--quiet/);
+  assert.match(check, /旧调用方\/相邻入口/);
+  assert.match(check, /写 check 复用已打印的摘要\/日志路径/);
+  assert.match(check, /行号非必需/);
+  assert.match(check, /`Verdict: pass` 只当：所有 AC pass\/waived、最新证据 pass 且绑定当前范围\/代码、回执指向最新 Run、无阻塞/);
+  assert.match(check, /表格每行有具体证据（命令结果 \/ Run \/ 日志）/);
+  assert.match(check, /残余风险、未修项\/后续不能空/);
+  assert.match(check, /全过或未过都把结论、报告路径、阻塞项与建议下一步交回主 agent/);
+  assert.match(check, /check 不切阶段、不派单/);
+  assert.match(check, /会自动出包（写目标到 `review-pack\.md`，只写 `review\.md` 骨架/);
+  assert.match(check, /由主 agent 派 review 子代理写 `review\.md`/);
+  assert.match(check, /check 不自己派 reviewer、不写 review\.md，也不代写回执/);
+  assert.match(check, /评审未通过或回执过期只报告/);
+  // reviewer 与 review worker：只写 review.md、回执格式与边界。
+  assert.match(reviewSkill, /只读、不改代码、不 commit、不 push、不跑重型构建；只写任务目录的 `review\.md`/);
+  assert.match(reviewSkill, /不改 `review-pack\.md` 目标字段/);
+  assert.match(reviewSkill, /降级审查必须在 `review\.md` 的审查者与结论中注明「主 agent 降级审查（非独立）」/);
+  assert.match(reviewSkill, /`结论: pass \| pass-with-notes \| changes-required`/);
+  assert.match(reviewSkill, /\[未关闭\] Blocker:` \/ `\[未关闭\] Major:/);
+  assert.match(reviewSkill, /trail-review` 机器回执/);
+  assert.match(reviewSkill, /scopeFingerprint`\/`codeFingerprint`\/`evidenceRun`/);
+  assert.match(reviewSkill, /旧目标与回执失效/);
+  assert.match(reviewSkill, /scoped 复审并替换回执/);
+  assert.match(reviewSkill, /绑定只证明状态关联，不证明身份/);
+  assert.doesNotMatch(reviewSkill, /派干净上下文|派 build 修|重跑 `trail verify`/);
+  assert.match(reviewer, /只写任务目录的 `review\.md`/);
+  assert.match(reviewer, /主 agent 降级审查（非独立）/);
+  assert.match(reviewer, /结论: pass \| pass-with-notes \| changes-required/);
+  assert.match(reviewer, /\[未关闭\] Blocker:/);
+  assert.match(reviewer, /\[未关闭\] Major:/);
+  assert.match(reviewer, /\[未关闭\] Minor:/);
+  assert.match(reviewer, /trail-review/);
+  assert.match(reviewer, /scopeFingerprint/);
+  assert.match(reviewer, /绑定只证明状态关联，不代表身份认证/);
+
+  // A2/A5：finish 明确知识路径外文件重验；continue 的漏 checkpoint 恢复见上。
+  assert.match(finishSkill, /默认 `knowledgePaths` 不含 `AGENTS\.md`/);
+  assert.match(finishSkill, /知识路径外文件（含 `AGENTS\.md`、技能、模板、代码、配置或测试）后，先重新 `trail verify` 并更新 `check\.md` 回执/);
+  assert.match(finishSkill, /评审过的再 `trail review --prepare` 后 scoped 复审/);
+  assert.match(finishSkill, /旧批准重批/);
+  assert.match(finishSkill, /--force --reason/);
+  assert.match(finishSkill, /不证明身份/);
+  assert.match(finishSkill, /字段名可加粗/);
+
+  const readme = read('README.md');
+  assert.match(readme, /status: superseded/);
+  assert.match(readme, /superseded_by: docs\/current\.md/);
+  assert.match(readme, /最多跟 5 跳/);
+  assert.match(readme, /已取代关系异常/);
+  assert.match(readme, /达到 `--limit` 上限/);
+  assert.match(readme, /默认直接做，重流程按需/);
+  assert.match(readme, /即使当轮说“先别写代码”或“只分析差距”/);
+  assert.match(readme, /trail close/);
+  assert.match(readme, /trail-finish/);
+  assert.match(readme, /不会从 `package\.json` 自动识别/);
+  assert.match(readme, /主 agent 降级审查（非独立）/);
+  assert.match(readme, /10 个共享技能/);
+  assert.match(readme, /10 个技能/);
+  assert.doesNotMatch(readme, /9 个(?:共享)?技能/, 'README 仍有 9 个技能计数残留');
+  assert.match(readme, /`trail-continue`/);
+  assert.match(readme, /\/trail-continue/);
+  assert.match(readme, /继续 \/ 接着做 \/ 推进下一步/);
+  assert.match(readme, /`trail next` 只读|只读[^\n]*`trail next`/);
+  assert.match(readme, /不用 `state\.next` 路由（`state\.next` 只是人读备注）/);
+  assert.match(readme, /每次阶段交接后再运行只读 `trail next`/);
+  assert.match(readme, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/);
+  assert.match(readme, /`trail-resume`[^\n]*只读复述续接卡/);
+  assert.match(readme, /不负责路由或自动推进/);
+  assert.match(readme, /没有活跃任务时，`trail-continue` 不接管普通请求，也不新建任务/);
+  assert.match(readme, /手动用 `trail-gotchas`[^\n]*回顾当前对话/);
+  assert.match(readme, /不要求活跃任务或 check/);
+  assert.match(readme, /不自动提交或晋升/);
+  // B1/B2/B3/B7 + A1/A2/A4/A7 的 README 同步。
+  assert.match(readme, /主 agent 只读 `trail-think`、`trail-continue`、`trail-finish`/);
+  assert.match(readme, /只传任务 id、角色、技能路径、阶段\/返工类型与任务文件路径/);
+  assert.match(readme, /不传主会话推理/);
+  assert.match(readme, /只收回结论、改动或报告路径、阻塞项与建议下一步/);
+  assert.match(readme, /当轮面包屑已带机器建议/);
+  assert.match(readme, /没有当轮面包屑（DSH 没有文件式 hook）/);
+  assert.match(readme, /不输出决策、坑、journal、仓库或项目知识/);
+  assert.match(readme, /短空闲卡/);
+  assert.match(readme, /含机器建议 `action`、截断的 `reason`、是否需要人与人读备注/);
+  assert.match(readme, /不再要求先运行 `next`/);
+  assert.match(readme, /需要上次任务上下文[^\n]*且本轮还没有续接卡[^\n]*才运行 `node \.trail\/trail\.mjs resume`/);
+  assert.match(readme, /LF 规范哈希/);
+  assert.match(readme, /旧清单里的原始 LF\/CRLF 字节哈希仍被识别/);
+  assert.match(readme, /正常重装是升级而不是冲突/);
+  assert.match(readme, /不被归一化/);
+  assert.match(readme, /`\.gitattributes`/);
+  assert.match(readme, /收尾整理时：只改任务记录和 `knowledgePaths` 内的知识文档不影响代码指纹/);
+  assert.match(readme, /改了知识路径外的文件（含 `AGENTS\.md`、技能、模板、代码、配置或测试）后要先重新 `trail verify`/);
+  assert.match(readme, /`--note` 必填且去除首尾空白后非空/);
+  assert.match(readme, /仅以「无」开头但不是明确否定的句子（如「无法验证这些决策」）仍被拒/);
+  assert.match(readme, /journal-entry 的字段名允许用 `\*\*加粗\*\*`/);
+  assert.match(readme, /`trail new` 创建成功后会再警告一次空的 `checks`/);
+  assert.match(readme, /`--worktree` 是显式高级选项/);
+  assert.match(readme, /主根运行 `next` \/ `resume`、ZCode 钩子与 `NOW\.md` 会发现 `\.trail\/worktrees\/\*` 里的活跃任务/);
+  assert.match(readme, /此时主根 `new` 被拒绝/);
+  assert.match(readme, /主根发现 worktree 活跃任务时只给切换指针、不展示上次任务/);
+  assert.match(readme, /主根没有本地活跃任务但 worktree 有活跃任务时返回 `blocked`/);
+
+  const agentsDoc = read('AGENTS.md');
+  assert.match(agentsDoc, /10 个共享技能（think \/ build \/ check \/ finish \/ continue \/ resume \/ recall \/ review \/ debug \/ gotchas）/);
+  assert.match(agentsDoc, /有子代理能力时主 agent 只读 think\/continue\/finish/);
+  for (const doc of [agentsDoc, readme, snippet]) {
+    for (const route of ['trail-continue', '/trail-continue', 'trail next', 'trail-resume']) assert.ok(doc.includes(route), `用户入口文档缺少 ${route}`);
+    for (const trigger of ['继续', '接着做', '推进下一步']) assert.ok(doc.includes(trigger), `用户入口文档缺少触发词 ${trigger}`);
+    assert.match(doc, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/, '用户入口文档缺少完整的续接停点');
+  }
+  const installSource = read('install.mjs');
+  assert.match(installSource, /两宿主共享的 10 个技能/);
+  assert.match(installSource, /'trail-continue'/);
+  assert.match(installSource, /'trail-gotchas'/);
+  for (const [name, doc] of [['README.md', readme], ['AGENTS.md', agentsDoc], ['install.mjs', installSource], ['.trail/templates/AGENTS.snippet.md', snippet]]) {
+    assert.doesNotMatch(doc, /[89]\s*个(?:共享)?技能|[89]\s*个目录包/, `${name} 还有旧技能计数残留`);
+  }
+
+  const help = helpText();
+  assert.match(help, /共享技能 10 个：think \/ build \/ check \/ finish \/ continue \/ resume \/ recall \/ review \/ debug \/ gotchas/);
+  assert.match(help, /trail-continue（DSH \/trail-continue，ZCode 同名命令）/);
+  assert.match(help, /继续 \/ 接着做 \/ 推进下一步/);
+  assert.match(help, /当轮面包屑已带机器建议/);
+  assert.match(help, /运行只读 trail next/);
+  assert.match(help, /有子代理能力时，主 agent 只读 trail-think \/ trail-continue \/ trail-finish/);
+  assert.match(help, /按 next 派发独立 builder \/ checker \/ reviewer/);
+  assert.match(help, /只传任务 id、角色、技能路径、阶段\/返工类型与任务文件路径/);
+  assert.match(help, /收回结论、改动\/报告路径、阻塞项与建议下一步/);
+  assert.match(help, /无子代理能力时主 agent 加载并执行对应阶段技能/);
+  assert.match(help, /每次阶段交接后/);
+  assert.match(help, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/);
+  assert.match(help, /trail next 只读，不用 state\.next 路由（它只是人读备注）/);
+  assert.match(help, /trail-resume 只读复述，不自动推进/);
+  assert.match(help, /需要上次任务上下文且本轮没有续接卡（DSH 无文本钩子，或卡片被截断）时才运行 trail resume；没有东西可读时不重复读/);
+  assert.match(help, /不自动批准 brief、不自动新建任务、不自动提交/);
+  assert.match(help, /收尾提交前须用户当轮明确同意/);
+  assert.match(help, /builder 报告完成而 next 仍是 trail-build 时，主 agent 核对 progress\/磁盘成果齐全后才补 checkpoint --stage check 并重判/);
+  assert.match(help, /main agent|主 agent/);
+  assert.match(help, /approve \[id\] --note "用户原话"/);
+  assert.match(help, /--note 必填且去空白后非空/);
+  assert.match(help, /config\.checks 为空时警告但不阻止/);
+  assert.match(help, /主根会只读扫描 \.trail\/worktrees\/\* 的活跃任务/);
+  assert.match(help, /本地没有而 worktree 有、或多处同时有活跃任务时返回 blocked 并列出任务与目录/);
+  assert.match(help, /--hook 为紧凑版（无活跃任务时只给短空闲摘要）/);
+
+  // 绑定契约：批准/检查/评审对应当前范围、代码与最新通过证据 Run；读命令不签章；只证明状态关联。
+  for (const phrase of ['approved_scope', '<!-- trail-check {"evidenceRun": N} -->', 'review-pack.md', 'trail-review', '旧任务与降级', '不证明是谁批准或评审']) {
+    assert.ok(readme.includes(phrase), `README 缺绑定说明：${phrase}`);
+  }
+  for (const phrase of ['批准绑定范围', '检查绑定最新证据', '评审绑定明确目标', '旧活动任务缺 approved_scope', '读命令不代写回执', '不证明真实身份']) {
+    assert.ok(helpText().includes(phrase), `--help 缺绑定说明：${phrase}`);
+  }
+  assert.match(readme, /已有 `review\.md` 时，普通 `trail review`、`trail next`、`trail resume` 只读/, 'README 的普通 review 只读说明需要限定「已有 review.md 时」');
+  assert.match(readme, /\| `review \[--prepare\]` \| 已有 `review\.md` 时只读查看评审要求/, 'README 命令表需要把 review 只读限定为已有 review.md 时');
+  assert.match(helpText(), /已有 review\.md 时只读查看独立评审要求\/状态/, '--help 需要把 review 只读限定为已有 review.md 时');
+  assert.match(think, /approved_scope/);
+  assert.match(continueSkill, /approved_scope/);
+  assert.match(reviewer, /trail-review/);
+  assert.match(reviewer, /scopeFingerprint/);
+  const checkTpl = read('.trail', 'templates', 'check.md');
+  assert.match(checkTpl, /trail-check 机器回执/);
+  const reviewTpl = read('.trail', 'templates', 'review.md');
+  assert.match(reviewTpl, /trail-review 机器回执/);
+  assert.doesNotMatch(reviewTpl, /<!--\s*trail-review(?![-\w])/, 'review 模板不能代写 reviewer 回执');
+  assert.match(snippet, /硬门绑定当前范围与证据，读命令不签章/);
+
+  // ZCode 三个子代理定义：name 与文件名一致，reviewer 输出契约与 review.md 一致。
+  for (const name of ['trail-builder', 'trail-checker', 'trail-reviewer']) {
+    const text = read('.zcode', 'agents', `${name}.md`);
+    const { data } = parseFrontmatter(text);
+    assert.equal(data.name, name);
+    assert.ok(data.description);
+  }
+  const zreviewer = read('.zcode', 'agents', 'trail-reviewer.md');
+  assert.match(zreviewer, /结论: pass \| pass-with-notes \| changes-required/);
+  assert.match(zreviewer, /\[未关闭\] Blocker:/);
+  assert.match(zreviewer, /\[未关闭\] Major:/);
+  assert.match(zreviewer, /\[未关闭\] Minor:/);
+  assert.doesNotMatch(zreviewer, /approve \/ needs-fix \/ reject/);
+
+  const voice = read('.trail', 'templates', 'voice.md');
+  assert.ok(bytesOf(voice) <= 3000, `voice 模板回涨：${bytesOf(voice)} bytes > 3000；原则留在 voice.md，例子放 voice-examples.md`);
+  for (const phrase of [
+    '先给结论，再给理由和依据',
+    '默认读者没有上下文',
+    '说人话，少造词',
+    '短是删废话，不是删信息',
+    '事实、判断、未验证分开写',
+    '不替我拍板',
+    '中文为主，一段一件事',
+    '标题写结论或名词短语',
+    '写文档时的底线',
+    '未批准不改代码',
+    'AC 必须可观察、可验证',
+    'voice-examples.md',
+    '写完后自检',
+  ]) {
+    assert.ok(voice.includes(phrase), `voice 模板缺少硬规则/关键约定：${phrase}`);
+  }
+  assert.doesNotMatch(voice, /\*\*好例（journal）\*\*/, 'voice 模板不内嵌长对照例，例子放 voice-examples.md');
+  const voiceExamples = read('.trail', 'templates', 'voice-examples.md');
+  for (const phrase of ['好例 / 反例', '过于简洁', '生造词和黑话', '废话太多', '把判断写成事实', '替用户拍板']) {
+    assert.ok(voiceExamples.includes(phrase), `voice-examples 模板缺少：${phrase}`);
+  }
+  assert.ok((voiceExamples.match(/- 反例：/g) || []).length >= 3, 'voice-examples 至少 3 组反例');
+  assert.ok((voiceExamples.match(/- 好例：/g) || []).length >= 3, 'voice-examples 至少 3 组好例');
+  assert.match(voiceExamples, /配合 \[voice\.md\]\(voice\.md\) 读/);
+});
+
+test('改名无残留：旧技能/命令/阶段名不再出现在受管文档与源码', () => {
+  const files = [
+    'README.md',
+    'AGENTS.md',
+    'install.mjs',
+    '.trail/trail.mjs',
+    '.trail/zcode-hook.mjs',
+    '.trail/lib/commands.mjs',
+    '.trail/lib/constants.mjs',
+    '.trail/lib/resume.mjs',
+    '.trail/lib/store.mjs',
+    '.trail/templates/AGENTS.snippet.md',
+    '.trail/templates/check.md',
+    '.trail/templates/review.md',
+    '.trail/templates/journal-entry.md',
+    ...SKILL_NAMES.map((n) => `.agents/skills/${n}/SKILL.md`),
+    '.agents/skills/trail-check/references/reviewer.md',
+    ...fs.readdirSync(path.join(KIT, '.zcode', 'commands')).map((f) => `.zcode/commands/${f}`),
+    ...fs.readdirSync(path.join(KIT, '.zcode', 'agents')).map((f) => `.zcode/agents/${f}`),
+  ];
+  for (const f of files) {
+    const text = read(...f.split('/'));
+    assert.doesNotMatch(text, /trail-wrap|trail finish|--stage wrap|stage=check\/wrap|cmdFinish|detectChecks/, `${f} 仍有旧名`);
+  }
+  assert.equal(fs.existsSync(path.join(KIT, '.agents', 'skills', 'trail-wrap')), false);
+  assert.equal(fs.existsSync(path.join(KIT, '.zcode', 'commands', 'trail-wrap.md')), false);
+  assert.ok(fs.existsSync(path.join(KIT, '.agents', 'skills', 'trail-finish', 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(KIT, '.zcode', 'commands', 'trail-finish.md')));
+});

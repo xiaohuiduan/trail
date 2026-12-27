@@ -1,0 +1,25 @@
+# 本地私有资料：开发记录、调研、评测、备份（永不发布）
+.private/
+
+# Trail 工作日志与任务记录：整目录只留本机，永不提交
+.trail/journal/
+.trail/archive/
+.trail/tasks/
+.trail/imported/
+.trail/NOW.md
+
+# 依赖与临时
+node_modules/
+*.tmp
+.DS_Store
+Thumbs.db
+
+# 调研用浅克隆（体积大、含各自 .git，不入库）
+research/repos/
+
+# 自举安装的备份与临时目录
+.trail/.backups/
+.trail/.tmp/
+
+# DSH 会话记忆（本机数据，不入库）
+.dsh-meow/

@@ -1,0 +1,195 @@
+# Trail
+
+> 给三个月后的自己留交接条，而不是给流程交作业。
+
+Trail 是一套仓库内、可续接的个人 AI 编码工作流：**一页 brief → 批准 → 实现 → 带证据的检查 → 蒸馏成 journal/知识 → 一个原子 commit**。它关心三件事——这次做了什么、为什么这样做、踩过什么坑——并且让下一次会话能把这些带回来。
+
+- **过程有记录，但不靠模型自觉。** 决策/坑当场写进 `decisions.md` / `pitfalls.md`；验证由 `trail verify` 生成带 Run 编号、退出码、日志 SHA-256、尾部摘要、代码指纹与范围摘要的回执；`trail close` 用硬门校验批准、检查与评审是否仍对应当前这次任务，而不只是「文件里有记录」。
+- **小事不烦你，大事不糊弄。** Quick 只写 journal；Standard 用 brief + 证据 + 检查报告；Deep 另加 design/plan、独立评审与回滚计划。
+- **新会话接得上。** `trail resume` 只读生成续接卡：上次目标、机器建议、关键决策、已知坑、证据是否过期、上次提交；续接时由 `trail-continue` 按当轮面包屑或只读 `trail next` 的判定派发/执行下一步（有子代理时主 agent 只读 think/continue/finish）。ZCode 可在 SessionStart 注入；DSH 通过根 `AGENTS.md` 路由和 `/trail-resume` 复述、`/trail-continue` 续接。
+- **轻量、可搬、可退出。** 零运行时依赖的 Node CLI + Markdown + Git；10 个共享技能；旧 `.trellis/` 记录可共存，也可在 `trail init` 时备份后停用（不删除、可恢复）。
+
+## 安装与首次使用
+
+需要 **Node.js ≥ 18.17** 和 **Git**。
+
+```bash
+# 全局安装
+npm install -g @trail-workflow/trail
+trail --version
+
+# 在目标 Git 仓库根目录初始化
+cd <你的项目>
+trail init --dsh                # DSH；ZCode 用 trail init --zcode
+git add -A && git commit -m "chore: install trail"
+
+# 自检
+trail doctor
+```
+
+- `trail init` 会安装 `.trail/` 运行时与模板、`.agents/skills/trail-*`、10 个技能、`.zcode/commands/trail-*.md` 与三个 ZCode 子代理定义（`trail-builder` / `trail-checker` / `trail-reviewer`）。
+- `--dsh` 不写 ZCode hooks；`--zcode` 写入 SessionStart / UserPromptSubmit hooks。ZCode 工作区 hooks 需要在「设置 → 钩子」手动信任一次。
+- 安装器保留你的 `.trail/voice.md`、`.trail/voice-examples.md`、`.trail/INDEX.md`、`.trail/config.json` 与 `AGENTS.md` 块外内容；升级时只覆盖未被你改动过的受管文件。
+- 首次生成的 `.trail/config.json` 里 `checks` 是空数组：检查命令需手动配置，`trail init` 不会从 `package.json` 自动识别；已有配置保持原样。`trail new` 创建成功后会再警告一次空的 `checks`（不阻止创建），可先配置或临时用 `trail verify --cmd "..."`。
+- `--worktree` 是显式高级选项：工作区脏时默认先请用户 commit/stash（或显式 `--allow-dirty`）；`--worktree` 从 HEAD 建独立 worktree/分支，之后要在 `.trail/worktrees/<slug>/` 目录里工作，不会自动合并或清理。主根运行 `next` / `resume`、ZCode 钩子与 `NOW.md` 会发现 `.trail/worktrees/*` 里的活跃任务并指出目录、要求切过去；此时主根 `new` 被拒绝（一次只允许一个活跃任务）。
+- 开发本仓库时可在仓库根运行 `npm link`，随后用全局 `trail`；撤销用 `npm unlink -g @trail-workflow/trail`。也可以直接运行 `node .trail/trail.mjs <命令>`。
+
+### 旧 Trellis 项目
+
+`.trail/` 与旧的 `.trellis/` 可以共存。`trail init` 能检测旧 Trellis 的 hooks、技能、命令与 `AGENTS.md` 指令块：
+
+- 默认只做备份与迁移，不删除旧资产；需要时用 `trail restore-trellis`。
+- `--import-trellis` 会把旧的 Markdown 笔记与任务元数据只读导入 `.trail/imported/trellis/`，不把旧任务伪造成新的 Trail 任务。
+- 建议先在分支或副本中执行 `trail init --dsh --dry-run`。
+
+## 默认直接做，重流程按需
+
+普通问答、实现和小修，读相关代码/文档后直接改、跑相关验证：**不加载整套流程、不建任务、不写多余报告，也不调用其他 trail 命令或翻 Trail 源码**。只有用户要计划/任务/交接，或改动跨多轮、高风险、需审批时，才走 `trail-think` 写 brief → 批准 → `trail-build` → `trail-check` → `trail-finish`。一次只允许一个活跃任务，批准前不改代码。
+
+用户确认一条长期规则时（“定了/确认/更正/以后/默认”等），即使当轮说“先别写代码”或“只分析差距”，也要先写进负责的现有文档，再答复。只记已确认的长期规则；任务范围内的临时决定留在任务里。
+
+普通对话里解决了一串坑后，可以手动用 `trail-gotchas`（ZCode：`/trail-gotchas`）回顾当前对话，把已解决且有依据的坑追加到 `.trail/journal/YYYY-MM.md`。它不要求活跃任务或 check，不改任务状态，不自动提交或晋升到规范；未解决或未验证的推断不写成经验。
+
+### 续接：主 agent 先判定，再派发或执行
+
+`trail next` 只读判定当前活跃任务（命令：`node .trail/trail.mjs next`）：读取批准、阻塞、阶段、brief（Deep 含 design/plan）、检查报告与 AC 覆盖、最新证据和评审结论，输出一个下一步动作（`idle`、`blocked`、`wait-approval`、`trail-think`、`trail-build`、`trail-check`、`trail-review`、`trail-finish`）、原因、是否需要人、收尾提交是否需用户同意。它不读聊天历史，不用 `state.next` 路由（`state.next` 只是人读备注），不改任务记录或工作区。
+
+`trail-continue` 是主 agent 的续接编排入口：DSH 用 `/trail-continue`，ZCode 用同名命令；有活跃任务且用户说「继续 / 接着做 / 推进下一步」时也加载。入口：当轮面包屑已带机器建议（动作 + 截断原因 + 是否需要人与人读备注）且期间没有新的写盘/阶段操作就直接用，不重复运行 `next`；没有当轮面包屑（DSH 没有文件式 hook）、被截断，或每次阶段交接后再运行只读 `trail next`，一次调用推进到下一个需要人的门。有子代理能力时，主 agent 只读 `trail-think`、`trail-continue`、`trail-finish`，按 `next` 派发独立 builder / checker / reviewer，派发只传任务 id、角色、技能路径、阶段/返工类型与任务文件路径，不传主会话推理；只收回结论、改动或报告路径、阻塞项与建议下一步。`trail-think` 与 `trail-finish` 由主 agent 自己执行。builder 已报告完成而 `next` 仍是 `trail-build` 时，主 agent 要先核对 `progress.md` 与磁盘成果齐全，才补 `checkpoint --stage check` 并重判，不能凭一句自述改阶段。停点：无活跃任务、未批准、阻塞或缺信息、需改批准范围/契约/数据/权限、收尾提交前、同一判定无新产出地重复。它不自动批准 brief、不新建任务，也不把「继续」当收尾/提交授权；`trail close` 前要有用户当轮明确同意。
+
+`trail-resume` 与 `/trail-resume` 只读复述续接卡，不再以「继续」为触发词，不负责路由或自动推进。没有活跃任务时，`trail-continue` 不接管普通请求，也不新建任务。
+
+### 硬门绑定当前任务状态
+
+硬门只承认与当前范围、当前代码和最新证据对得上的记录；读命令不代写回执，也不自动签章。
+
+- **批准绑定范围。** `trail approve` 的 `--note` 必填且去除首尾空白后非空，用来照录用户明确批准的原话（只是协作记录，不证明身份）；它把范围摘要写进 `state.md` 的 `approved_scope`：Standard 取 `brief.md`，Deep 取 `brief.md`、`design.md`、`plan.md`（换行统一为 LF 后按文件名、字节长度与内容算 SHA-256；仅 CRLF/LF 差异、任务记录或 journal 变化不影响）。批准后改了范围文档，`trail next` 回到 `wait-approval`，`trail close` 拒绝并提示「批准范围已变化」；请用户看过新范围后带新 `--note` 再运行 `trail approve` 重新批准，原样重复批准会被拒。
+- **检查绑定最新证据。** `trail verify` 每次通过/失败都追加一个 Run，机器行记录 `run`、`codeFingerprint` 与 `scopeFingerprint`。检查者在 `check.md` 写一条 `<!-- trail-check {"evidenceRun": N} -->`，指向它依据的通过证据；门要求这是最新一条证据、覆盖全部配置检查、代码指纹与范围摘要都等于当前值。检查后改代码或只重跑 `trail verify`，旧回执立即过期：`trail next` 回 `trail-check`，必须更新报告并把回执改到新 Run。
+- **评审绑定明确目标。** 只有批准有效、最新证据通过且已有检查已绑定该 Run 时，主 agent 才能用 `trail review --prepare`（或首次需要评审且尚无 `review.md` 时的自动出包）生成 `review-pack.md`，机器行写入审阅目标：`scopeFingerprint` + `codeFingerprint` + `evidenceRun`。reviewer 在 `review.md` 写结论，并写一条同目标的 `<!-- trail-review {"scopeFingerprint":"…","codeFingerprint":"…","evidenceRun":N} -->` 回执。范围、代码或证据 Run 变化后旧目标与旧回执都失效：`trail next` 判 `trail-review`、`trail close` 拒绝；主 agent 重新 `--prepare` 得到新目标，reviewer 做 scoped 复审并替换回执。已有 `review.md` 时，普通 `trail review`、`trail next`、`trail resume` 只读，不出新目标、不补回执；只有首次需要评审且尚无 `review.md` 时，普通 `trail review` 才按前文生成评审包与骨架，仍不代写 reviewer 回执。
+- **旧任务与降级。** 缺 `approved_scope` 的旧活动任务按「尚未确认当前范围」处理：请用户确认后重新 `trail approve --note "<原话>"`，旧证据/检查要重新 `trail verify` 并写 `trail-check` 回执，旧评审要 `--prepare` 后 scoped 复审。缺少、坏 JSON、多条或指向非最新 Run 的机器行都按「未确认」处理，不猜测、不回退到更早的通过记录。已归档旧任务不被重新拦截。
+- **能证明什么。** 绑定只说明报告、检查与批准对应当前任务状态，不证明是谁批准或评审：模型仍可伪造报告，紧急时仍可用 `trail close --force --reason "<原因>"` 留痕越过（缺口写进 state 与 journal），它不是身份认证。
+
+### 三档
+
+| 档位 | 什么时候用 | 需要什么 |
+|---|---|---|
+| **Quick** | 小修、文案、单点明确改动、易回退 | 改完验证，一条 journal + 单个 commit；不需要 brief 与批准 |
+| **Standard**（默认） | 普通 feature / bugfix、跨几个文件、风险可控 | brief（含可验证的 AC）→ 用户批准 → 实现 → `trail verify` 证据 → 逐条 `check.md` → journal → 归档 + 单个 commit |
+| **Deep** | 不可逆、跨系统/权限/数据、推翻既有架构 | Standard 全部 + `design.md` + `plan.md` + 独立评审；`fix` 还要先留下 RED 证据 |
+
+`trail close` 会检查：批准记录是否绑定当前范围、`check.md` 的 AC 覆盖/非空证据/`trail-check` 回执是否指向最新通过证据、最新验证的代码指纹与范围摘要是否匹配当前值、decisions/pitfalls/journal 是否齐全、需要时的 `review.md` 结论与 `trail-review` 回执是否绑定当前审阅目标；不满足就拒绝。decisions/pitfalls 没有内容时可以写一行明确的「无」「没有决策。」「无（本次没有需要记录的决策）」等，仅以「无」开头但不是明确否定的句子（如「无法验证这些决策」）仍被拒；journal-entry 的字段名允许用 `**加粗**`。紧急情况可用 `--force --reason "原因"` 留痕越过。
+
+收尾整理时：只改任务记录和 `knowledgePaths` 内的知识文档不影响代码指纹；默认 `knowledgePaths` 不含 `AGENTS.md`，改了知识路径外的文件（含 `AGENTS.md`、技能、模板、代码、配置或测试）后要先重新 `trail verify` 并更新 `check.md` 回执，评审过的再重新 `trail review --prepare` 后 scoped 复审。
+
+### 主 agent 编排与子代理分工
+
+有子代理能力时，主 agent 负责需求/批准、阶段编排、用户沟通与收尾，按 `trail-continue` 派发动作，只读 `trail-think`、`trail-continue`、`trail-finish`；`trail-build` / `trail-check` / `trail-review` 由 worker 读各自技能执行。派发用 DSH `subagent`（不用继承会话的 `subagent_fork`）或 ZCode 的 `trail-builder` / `trail-checker` / `trail-reviewer`；worker 不再向下派子代理。主 agent 不自己实现、不改写 worker 报告，也不把 worker 自述当已验证；每次交接后重新运行 `trail next`，失败或返工按 `next` 判定：check 或 review 未通过回 build，修复后重验、重检，评审过的由主 agent 重新 `trail review --prepare` 后 scoped 复审。旧批准、旧回执与旧评审目标随范围、代码或证据 Run 变化失效，按 `next` 重批、重验、重检或重审。
+
+宿主没有子代理能力时，主 agent 加载并执行对应阶段技能（build / check / review），阶段边界不变：check 不改源码、只写 `check.md`；review 只读、只写 `review.md`，主 agent 自己 review 时必须在 `review.md` 的审查者与结论中注明「主 agent 降级审查（非独立）」，不得伪称独立评审。
+
+### 一次 Standard 的流程
+
+```bash
+node .trail/trail.mjs new add-tag-filter --title "给随手记加按标签筛选"
+# 写 brief.md 并自检，请用户批准
+node .trail/trail.mjs approve <id> --note "可以，按这个做"
+# 实现、更新进度
+node .trail/trail.mjs checkpoint --next "补边界测试" --stage build
+node .trail/trail.mjs verify
+# 写 check.md（含指向本次通过 Run 的 trail-check 回执）、decisions.md、pitfalls.md、journal-entry.md
+node .trail/trail.mjs close <id> --type feat
+```
+
+需要评审时，在验证与检查都通过且已绑定最新 Run 后运行 `trail review --prepare`（首次缺 `review.md` 时普通 `trail review` 也会出包），由 reviewer 在 `review.md` 写结论和同目标 `trail-review` 回执；之后再 `trail close`。
+
+`close` 默认把代码、归档、journal 与晋升文档打进一个原子 commit，提交消息带任务 id。若 commit 失败，记录已归档，修正 Git 后可执行提示里的手动提交命令；不要重复 `close`。
+
+## 命令速查
+
+所有任务命令在已安装 Trail 的项目内运行（子目录也可以）；全局 `trail` 会找到项目并转交给项目自己的 `.trail/trail.mjs`。`--help` 有完整说明。
+
+| 命令 | 作用 |
+|---|---|
+| `trail init` | 在目标 Git 仓库安装 Trail；支持 DSH、ZCode、旧 Trellis 检测与迁移 |
+| `new <slug> --title "…"` | 建任务并生成简报与检查骨架；支持 `--tier standard\|deep`、`--allow-dirty`，以及显式高级选项 `--worktree`（从 HEAD 建独立 worktree，之后在该目录工作，不自动合并/清理；主根或 worktree 已有活跃任务时拒绝）；`checks` 为空时警告但不阻止 |
+| `approve [id] --note "…"` | 记录用户批准与当前范围摘要 `approved_scope`，进入实现阶段；`--note` 必填且非空；范围变化后由用户重新确认再重批 |
+| `checkpoint [id] --next "…"` | 更新当前阶段、下一步、阻塞与 `NOW.md` |
+| `verify` | 运行配置的检查，把 Run 编号、退出码、日志哈希、尾部摘要、代码指纹与范围摘要写入 `evidence.md`；`--all` 跑完、`--red` 记预期失败 |
+| `review [--prepare]` | 已有 `review.md` 时只读查看评审要求、结论与绑定状态；`--prepare` 在批准/证据/检查有效时重出包并写审阅目标；首次需要评审且尚无 `review.md` 时自动出包，只写评审包与骨架，不代写 reviewer 回执 |
+| `close [id] --type …` | 过绑定硬门、归档、写 journal，并原子提交；`--quick` 用于小改，存在本根或 worktree 活跃任务时拒绝；`--force --reason` 留痕越过 |
+| `next` | 只读判定当前活跃任务：下一步动作、原因、是否需要人、收尾提交是否需用户同意；主根没有本地活跃任务但 worktree 有活跃任务时返回 `blocked` 并列出任务与目录，要求切过去；不改任何文件 |
+| `resume [--hook]` | 只读生成当前/上次任务的续接卡，包含 `trail next` 的机器建议与 `state.next` 人读备注；主根发现 worktree 活跃任务时只给切换指针、不展示上次任务；`--hook` 为 ≤2000 字紧凑版，无活跃任务时只给短空闲摘要 |
+| `recall <词…>` | 在 `.trail/` 与知识文档中做本地按行检索，输出 `路径:行号: 摘录` |
+| `status` | 一屏看本根与 `.trail/worktrees/` 的活跃任务、最近归档/ journal、未提交改动与检查配置 |
+| `doctor` | 自检 Git、受管文件、技能、命令、hooks、记录骨架与本根/worktree 活跃任务 |
+
+`recall` 的多个词是 AND，纯本地词法匹配，不建向量库，也不读取宿主会话历史。知识文档顶部可写 frontmatter：
+
+```yaml
+---
+status: superseded
+superseded_by: docs/current.md
+---
+```
+
+命中旧文档时会在原文前提示 `已取代：旧 → … → 现行`（最多跟 5 跳）；目标缺失、越出仓库、非文件、循环或链损坏会提示 `已取代关系异常`，不会自动改写旧文。结果达到 `--limit` 上限时会提示可能还有更多。
+
+## 记录在哪，怎么续接
+
+| 内容 | 位置 |
+|---|---|
+| 活跃任务 | `.trail/tasks/<id>/`（brief、check、decisions、pitfalls、evidence、logs…） |
+| 已完成任务 | `.trail/archive/YYYY-MM/<id>/`（不自动删除） |
+| 编年记录 | `.trail/journal/YYYY-MM.md` |
+| 当前状态 | `.trail/NOW.md`（自动生成；包含 worktree 活跃位置，worktree 内 approve/checkpoint/close 也会刷新主根） |
+| 语气与规则 | `.trail/voice.md`（原则与自检三问） |
+| 写法对照 | `.trail/voice-examples.md`（好例、反例与改写对照） |
+| 知识入口 | `.trail/INDEX.md` |
+| 配置 | `.trail/config.json`（`checks`、`knowledgePaths`、`defaultTier`、`commit`） |
+
+新会话按需续接：需要上次任务上下文（目标、进展、决策、坑、证据）且本轮还没有续接卡（DSH 没有文本钩子，或卡片被截断）时，才运行 `node .trail/trail.mjs resume`（只读）；`trail-resume` 只复述，不自动推进。要按下一步推进时用 `trail-continue`：有当轮面包屑建议就直接用，否则运行只读 `trail next`，再按判定派发或加载阶段技能；没有东西可读时不重复运行。有活跃任务就读 state/brief 与相关检查记录；没有就回看最近归档与 journal，更早的用 `recall`。不凭印象编历史。
+
+ZCode 的 `SessionStart` 在有本地或 worktree 活跃任务时注入紧凑续接卡（有 worktree 活跃任务时优先给切换提示）；没有活跃任务但有历史时只注入短空闲卡（无活跃任务、上次归档任务与提交、`trail resume` 入口），不输出决策、坑、journal、仓库或项目知识；无记录时静默。`UserPromptSubmit` 在有本地或 worktree 活跃任务时输出面包屑，含机器建议 `action`、截断的 `reason`、是否需要人与人读备注，不再要求先运行 `next`。它只读、不改状态、异常静默。DSH 没有文件式 hooks，用根 `AGENTS.md` 路由和技能：当轮面包屑有建议就直接用，否则运行只读 `trail next`；`trail-resume` 只复述，`trail-continue` 按判定续接。
+
+## 安装器与升级
+
+```bash
+node install.mjs --target <项目> --check        # 核对受管文件与 manifest
+node install.mjs --target <项目> --dry-run      # 只看计划
+node install.mjs --target <项目> --force        # 覆盖被改过的受管文件
+node install.mjs --target <项目> --uninstall    # 移除受管文件、AGENTS 块、Trail hooks
+```
+
+`--uninstall` 会保留 `.trail/tasks`、`archive`、`journal`、`voice.md`、`voice-examples.md`、`INDEX.md`、`config.json` 与 `NOW.md`。用户文件不会在升级时被覆盖；`--force` 要谨慎使用。
+
+安装清单与 `doctor` 对受管文本使用同一「LF 规范哈希」（CRLF/CR 归一为 LF 后按 UTF-8 字节算 SHA-256）；旧清单里的原始 LF/CRLF 字节哈希仍被识别。仓库根的 `.gitattributes` 让新克隆（即使 `core.autocrlf=true`）保持 LF；已有 Trail 项目经 Git 往返变成 CRLF 后，`install --check`、`doctor` 仍判一致，正常重装是升级而不是冲突。证据日志等非文本哈希仍按原始字节，不被归一化。
+
+`voice.md` 只放短原则与自检，好例/反例单独放 `voice-examples.md`，避免主契约越写越长。两份都在缺失时生成，之后归你改：不像你就改，例子也按你的说话方式改。
+
+## 已知限制
+
+- 一次只有一个活跃任务（含 `.trail/worktrees/` 下的活跃任务）；`close` 提交整个工作区。脏工作区默认拒绝 `new`：先提交/stash，或显式 `--allow-dirty`；`--worktree` 是显式高级选项（从 HEAD 起、要在该目录工作、不自动合并或清理）。主根运行 `next` / `resume` 会发现 worktree 活跃任务并要求切过去；直接进入 worktree 根后命令照常；此时主根 `new` 与 `close --quick` 都被拒绝。
+- `check.md`/`review.md` 是结构化记录，不能替代人的判断；硬门校验格式、覆盖、证据新鲜度、必需文件与「记录是否对应当前范围/代码/Run」，只证明状态关联，不证明结论一定正确、也不能证明是谁批准或评审。模型仍可伪造报告或用 `--force --reason` 留痕越过。
+- ZCode 工作区 hooks 需手动信任；DSH 新会话是否自动先跑 `resume` 取决于模型对 `AGENTS.md` 的遵循。核心流程不依赖 hooks。
+- 仅支持 Node.js ≥18.17 与 Git；不读取宿主原始会话历史，不做旧 Trellis 任务自动转成 Trail 任务。
+- 公开仓库只包含运行所需的源码、技能、模板、安装器与测试；个人开发记录与调研资料不随仓库发布。
+
+## 开发
+
+```bash
+npm test                         # Node 内置测试（无第三方依赖）
+node .trail/trail.mjs doctor     # 自检受管文件与运行环境
+node .trail/trail.mjs --help     # CLI 帮助
+node install.mjs --target .      # 在仓库根刷新自举 manifest
+```
+
+目录：
+
+```text
+.agents/skills/trail-*   10 个共享技能
+.trail/lib/              零依赖 CLI 核心逻辑
+.trail/templates/        任务卷宗、检查、journal、voice 模板与 voice 对照例
+.zcode/                  ZCode 命令、三个子代理定义与 hooks 配置
+bin/trail.mjs            全局 CLI 入口
+install.mjs              安装、升级、卸载与 Trellis 迁移
+tests/                   Node 内置测试运行器端到端测试
+```

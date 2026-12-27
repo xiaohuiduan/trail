@@ -1,0 +1,43 @@
+{
+  "name": "@trail-workflow/trail",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Trail：仓库内、可续接的个人 AI 编码工作流（过程记忆 + 证据回执 + 三档仪式）",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiaohuiduan/trail.git"
+  },
+  "homepage": "https://github.com/xiaohuiduan/trail#readme",
+  "bugs": {
+    "url": "https://github.com/xiaohuiduan/trail/issues"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "bin": {
+    "trail": "bin/trail.mjs"
+  },
+  "files": [
+    ".trail/trail.mjs",
+    ".trail/zcode-hook.mjs",
+    ".trail/.gitignore",
+    ".trail/lib/",
+    ".trail/templates/",
+    ".agents/skills/",
+    ".zcode/commands/",
+    ".zcode/agents/",
+    "bin/",
+    "install.mjs",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:one": "node --test --test-reporter=spec tests/trail.test.mjs",
+    "check": "node --test tests/*.test.mjs",
+    "trail": "node .trail/trail.mjs"
+  },
+  "engines": {
+    "node": ">=18.17"
+  }
+}

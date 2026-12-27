@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "language": "zh-CN",
+  "defaultTier": "standard",
+  "commit": true,
+  "checks": [
+    {
+      "name": "test",
+      "cmd": "npm test"
+    },
+    {
+      "name": "doctor",
+      "cmd": "node .trail/trail.mjs doctor"
+    }
+  ],
+  "knowledgePaths": [
+    "README.md"
+  ]
+}
