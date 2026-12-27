@@ -1350,10 +1350,12 @@ test('脏工作区保护：默认拒绝、--worktree 独立工作树、--allow-d
     assert.match(status, /\?\? dirty\.txt/);
     assert.doesNotMatch(status, /worktrees/);
 
-    // A4：worktree 已有活跃任务时主根 new 被拒（--allow-dirty 也不例外）；--allow-dirty 的行为在独立仓库验证。
-    r = runTrail(repo, ['new', 'dirty-ok', '--title', '允许脏树', '--allow-dirty'], { allowFail: true });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /worktree 里已有活跃任务/);
+    // 多工作区并行：其他 worktree 有活跃任务不阻止主根新建（主根本地无活跃任务）；--allow-dirty 记录 dirty_at_start。
+    r = runTrail(repo, ['new', 'dirty-ok', '--title', '允许脏树', '--allow-dirty']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const mainDid = activeTaskId(repo);
+    assert.ok(mainDid.endsWith('-dirty-ok'));
+    assert.match(read(repo, `.trail/tasks/${mainDid}/state.md`), /dirty_at_start: "dirty\.txt"/);
     installRepo(dirtyRepo);
     write(dirtyRepo, 'dirty.txt', 'wip\n');
     r = runTrail(dirtyRepo, ['new', 'dirty-ok', '--title', '允许脏树', '--allow-dirty']);
@@ -1798,7 +1800,10 @@ test('git commit 失败：记录已归档/journal 已写、HEAD 未变，移除 
     const hintMatch = r.stderr.match(/可修正后手动执行 ([^\r\n]+)/);
     assert.ok(hintMatch, `错误应给出手动提交命令：${r.stderr}`);
     const hint = hintMatch[1].trim();
-    assert.match(hint, /^git add -A && git commit -F \.trail\/\.tmp\/trail-commit-msg-\d+-\d+\.txt$/);
+    assert.match(
+      hint,
+      /^git add -A && git rm -r --cached --ignore-unmatch -q -- \.trail\/\.runtime \.trail\/NOW\.md && git commit -F \.trail\/\.tmp\/trail-commit-msg-\d+-\d+\.txt$/,
+    );
     const messageFile = hint.replace(/^.* -F /, '');
     const messageAbs = path.join(repo, ...messageFile.split('/'));
     assert.equal(fs.existsSync(messageAbs), true, '提示里的消息文件应存在');

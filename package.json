@@ -22,6 +22,7 @@
     ".trail/trail.mjs",
     ".trail/zcode-hook.mjs",
     ".trail/.gitignore",
+    ".trail/.gitattributes",
     ".trail/lib/",
     ".trail/templates/",
     ".agents/skills/",

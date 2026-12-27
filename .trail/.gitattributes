@@ -1,0 +1,2 @@
+# Trail 记录合并规则：journal 按任务追加，两边都追加时自动 union（代码与知识文档仍按普通 Git 合并）。
+journal/*.md merge=union

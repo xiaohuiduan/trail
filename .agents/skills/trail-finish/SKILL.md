@@ -23,4 +23,4 @@ description: "有活跃 Trail 任务、检查通过并准备收尾时用：蒸�
 
 成功后读回：归档路径、journal、commit short hash、是否 forced、残余风险；核对 `git log --grep <id>` 和工作区干净。
 
-边界：不 amend/rebase/push；不手改 `NOW.md`/`evidence.md`；不删任务目录；不把过程全文复制进规范。
+边界：不 amend/rebase/push；不手改 `NOW.md`/`evidence.md`；不删任务目录；不把过程全文复制进规范。worktree 收尾后合并分支，再在主工作树 `trail cleanup`（`--dry-run` 先看）清理已归档且已合入的 Trail worktree。

@@ -1,5 +1,12 @@
 import { clip } from './util.mjs';
-import { readConfig, listActiveTasks, listWorktreeActiveTasks } from './store.mjs';
+import { readConfig, listActiveTaskLocations } from './store.mjs';
+import {
+  resolveSession,
+  sessionLabel,
+  ownerLabel,
+  ownerAllowsWrite,
+  ownerBelongsTo,
+} from './session.mjs';
 import {
   approvalReadiness,
   approvalGate,
@@ -20,45 +27,29 @@ function decide(action, reason, needsHuman, task = null, commitConsentRequired =
   };
 }
 
-function worktreeRefs(worktrees) {
-  return worktrees.map((w) => `${w.task.id}（${w.task.tier}/${w.task.stage}，目录 ${w.path}）`).join('、');
+const WORKTREE_HINT =
+  '要并行开新任务：`node .trail/trail.mjs new <slug> --title "<标题>" --worktree`（目录和分支由 Trail 调用 Git 创建，不需要当前 agent 工具内置的 worktree 功能）。';
+
+function locationRef(loc, session) {
+  const t = loc.task;
+  return `${t.id}（${t.title}，${t.tier}/${t.stage}，目录 \`${loc.path}\`，${ownerLabel(loc.ownerInfo, session)}）`;
 }
 
-/**
- * 只读判定当前活跃任务的下一步。只读任务记录、证据与只读 git 查询；
- * 不读取聊天历史，也不用 state.next 路由。
- */
-export function evaluateNext(root, { config = readConfig(root) } = {}) {
-  const active = listActiveTasks(root);
-  const worktrees = listWorktreeActiveTasks(root);
-  if (active.length === 0) {
-    if (worktrees.length > 0) {
-      const choose = worktrees.length === 1 ? '' : '请人确认保留哪个，不自动选。';
-      return decide(
-        'blocked',
-        `主根没有活跃任务，但 worktree 里有 ${worktrees.length} 个活跃任务：${worktreeRefs(worktrees)}。${choose}请在该目录运行命令（next / resume）；主根不代它判定或推进。`,
-        true,
-      );
-    }
-    return decide('idle', '没有活跃任务；不接管普通请求，也不新建任务。用户明确要开任务才加载 trail-think。', false);
-  }
-  if (active.length > 1) {
-    const wtNote = worktrees.length > 0 ? `；worktree 里另有 ${worktrees.length} 个活跃任务（${worktreeRefs(worktrees)}）` : '';
-    return decide(
-      'blocked',
-      `记录矛盾：有 ${active.length} 个活跃任务（${active.map((t) => t.id).join('、')}）${wtNote}；v1 一次只允许一个。先请人确认保留哪个，不自动选。`,
-      true,
-    );
-  }
-  if (worktrees.length > 0) {
-    return decide(
-      'blocked',
-      `主根有活跃任务 ${active[0].id}，worktree 里另有 ${worktrees.length} 个活跃任务：${worktreeRefs(worktrees)}。一次只允许一个活跃任务；请人确认保留哪个并到对应目录处理，不自动选。`,
-      true,
-    );
-  }
+function switchReason(targets, session) {
+  const refs = targets
+    .map(
+      (l) =>
+        `${l.task.id}（${l.task.title}，${l.task.tier}/${l.task.stage}）目录 \`${l.path}\`（\`${l.root}\`）`,
+    )
+    .join('；');
+  const cd =
+    targets.length === 1
+      ? `请切换过去：cd "${targets[0].root}"，再运行 node .trail/trail.mjs next / resume；`
+      : '请 cd 到对应目录分别运行 node .trail/trail.mjs next / resume；';
+  return `本会话在别的工作区拥有 ${targets.length} 个活跃任务：${refs}。${cd}主根不代它判定，也不计算它的证据指纹。`;
+}
 
-  const task = active[0];
+function evaluateWritable(root, task, config) {
   const blockers = String(task.blockers || '').trim();
   if (blockers) {
     return decide(
@@ -169,6 +160,120 @@ export function evaluateNext(root, { config = readConfig(root) } = {}) {
     `批准、检查报告与最新证据均通过并绑定当前范围与代码；${reviewLine}。按 trail-finish 蒸馏并准备收尾；收尾提交前必须得到用户当轮明确同意。`,
     true,
     task,
+    true,
+  );
+}
+
+/**
+ * 只读判定下一步。
+ * 并发单位是一个工作区（主工作树或任一 linked worktree），每工作区最多一个活跃任务；
+ * 会话归属只在该工作区存在 owner 文件时生效（未识别会话对无 owner 的旧任务沿用旧流程）。
+ * 读命令不创建/修改 owner 文件，不读聊天历史，不用 state.next 路由。
+ */
+export function evaluateNext(root, { config = readConfig(root), session = resolveSession() } = {}) {
+  const locs = listActiveTaskLocations(root);
+  const local = locs.current;
+  const owned = locs.all.filter((l) => ownerBelongsTo(l.ownerInfo, session));
+  const ownedOthers = owned.filter((l) => !l.isCurrent);
+
+  if (local.length > 1) {
+    const ids = local.map((l) => `${l.task.id}（${ownerLabel(l.ownerInfo, session)}）`).join('、');
+    return decide(
+      'blocked',
+      `记录矛盾：当前工作区有 ${local.length} 个活跃任务（${ids}）；一个工作区一次只允许一个活跃任务。先请人确认保留哪个，不自动选；若想并行请先清理多余任务，再用 --worktree 开新任务（Trail 调用 Git 创建目录与分支，不依赖宿主工具）。`,
+      true,
+    );
+  }
+
+  if (local.length === 1) {
+    const loc = local[0];
+    const t = loc.task;
+    if (ownerAllowsWrite(loc.ownerInfo, session)) {
+      return evaluateWritable(root, t, config);
+    }
+    const label = ownerLabel(loc.ownerInfo, session);
+    if (ownedOthers.length === 1) {
+      return decide(
+        'blocked',
+        `当前工作区活跃任务 ${t.id} 由${label}持有，不是本会话的（${sessionLabel(session)}）。${switchReason(ownedOthers, session)}`,
+        true,
+      );
+    }
+    if (ownedOthers.length > 1) {
+      return decide(
+        'blocked',
+        `当前工作区活跃任务 ${t.id} 由${label}持有；另外本会话在多个工作区拥有活跃任务（异常，不自动选）：${ownedOthers
+          .map((l) => `${l.task.id}（目录 ${l.path}）`)
+          .join('、')}。请先运行 trail doctor 检查并收尾多余任务。`,
+        true,
+      );
+    }
+    if (loc.ownerInfo.state === 'invalid') {
+      const lead = session ? '' : '请设置 TRAIL_SESSION_ID 后';
+      return decide(
+        'blocked',
+        `当前工作区活跃任务 ${t.id} 的归属文件 .trail/.runtime/owners/${t.id}.json 损坏或字段非法（归属未知），默认拒绝写操作（读命令不受影响）。${lead}运行 node .trail/trail.mjs claim ${t.id} --takeover 重新登记归属，或修复该文件；${WORKTREE_HINT}`,
+        true,
+      );
+    }
+    if (session) {
+      return decide(
+        'blocked',
+        `当前工作区活跃任务 ${t.id} 由${label}持有，不是当前会话（${sessionLabel(session)}）的。要接管请运行 node .trail/trail.mjs claim ${t.id} --takeover（或切回持有它的会话）；${WORKTREE_HINT}`,
+        true,
+      );
+    }
+    return decide(
+      'blocked',
+      `当前工作区活跃任务 ${t.id} 由${label}持有，当前未识别会话（设置 TRAIL_SESSION_ID 可启用会话归属），不能写它。请切回持有它的会话，或设置 TRAIL_SESSION_ID 后运行 node .trail/trail.mjs claim ${t.id} --takeover；${WORKTREE_HINT}`,
+      true,
+    );
+  }
+
+  // 当前工作区没有活跃任务
+  if (session) {
+    if (ownedOthers.length === 1) {
+      return decide('blocked', switchReason(ownedOthers, session), true);
+    }
+    if (ownedOthers.length > 1) {
+      return decide(
+        'blocked',
+        `本会话在多个工作区拥有活跃任务（异常，不自动选）：${ownedOthers
+          .map((l) => `${l.task.id}（${l.task.title}，目录 ${l.path}）`)
+          .join('、')}。请运行 trail doctor 检查并先收尾多余任务，只保留一个。`,
+        true,
+      );
+    }
+    const others = locs.all;
+    let reason = `没有活跃任务；当前会话 ${sessionLabel(session)} 未持有活跃任务。`;
+    if (others.length > 0) {
+      reason += `其他工作区另有 ${others.length} 个活跃任务：${others.map((l) => locationRef(l, session)).join('、')}；它们不属于当前会话或未认领，不会当作本会话当前任务。`;
+    }
+    reason += `用户明确要开任务才加载 trail-think 新建；并行新任务用 node .trail/trail.mjs new <slug> --title "<标题>" --worktree（目录和分支由 Trail 调用 Git 创建，不依赖宿主工作树工具）；要接手已有任务先 cd 到该目录运行 trail claim（必要时 --takeover）。`;
+    return decide('idle', reason, false);
+  }
+
+  if (locs.all.length === 0) {
+    return decide(
+      'idle',
+      '没有活跃任务；不接管普通请求，也不新建任务。用户明确要开任务才加载 trail-think。设置 TRAIL_SESSION_ID 可启用会话归属与跨 worktree 并行。',
+      false,
+    );
+  }
+  if (locs.all.length === 1) {
+    const loc = locs.all[0];
+    const t = loc.task;
+    return decide(
+      'blocked',
+      `本工作区没有活跃任务；其他工作区有 1 个活跃任务：${t.id}（${t.title}，${t.tier}/${t.stage}，目录 ${loc.path}，${ownerLabel(loc.ownerInfo, null)}）。请切换到该目录（cd "${loc.root}"）再运行 node .trail/trail.mjs next / resume；主根不代它判定。设置 TRAIL_SESSION_ID 可启用会话归属（同一会话的任务在主根给出切换指针）；${WORKTREE_HINT}`,
+      true,
+    );
+  }
+  return decide(
+    'blocked',
+    `本工作区没有活跃任务；其他工作区有 ${locs.all.length} 个活跃任务（不自动选）：${locs.all
+      .map((l) => `${l.task.id}（目录 ${l.path}，${ownerLabel(l.ownerInfo, null)}）`)
+      .join('、')}。请 cd 到对应目录分别运行 next / resume，或设置 TRAIL_SESSION_ID 启用会话归属；${WORKTREE_HINT}`,
     true,
   );
 }

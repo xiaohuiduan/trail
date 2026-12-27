@@ -11,8 +11,7 @@ import {
 import {
   trailPaths,
   readConfig,
-  listActiveTasks,
-  listWorktreeActiveTasks,
+  listActiveTaskLocations,
   latestArchivedTask,
   readLatestEvidence,
   readEvidenceLog,
@@ -22,6 +21,13 @@ import {
   extractSection,
   progressSummary,
 } from './store.mjs';
+import {
+  resolveSession,
+  sessionLabel,
+  ownerLabel,
+  ownerAllowsWrite,
+  ownerBelongsTo,
+} from './session.mjs';
 import { computeFingerprints, findCommitForTask, getBranch, changedFiles } from './git.mjs';
 import { evaluateNext } from './next.mjs';
 
@@ -132,6 +138,49 @@ function taskSection(root, task, config, { hook, active }) {
   return lines;
 }
 
+/** 本会话拥有的任务在别的工作区：只渲染标题、id、阶段、owner、目录和入口，不算证据指纹。 */
+function remoteTaskSection(loc, session) {
+  const t = loc.task;
+  const lines = [];
+  lines.push('## 当前任务（其他工作区）');
+  lines.push(`- ${t.id} · ${t.title}`);
+  lines.push(`- 档位：${t.tier} · 阶段：${t.stage}`);
+  lines.push(`- 归属：${ownerLabel(loc.ownerInfo, session)}（${sessionLabel(session)}）`);
+  lines.push(`- 目录：\`${loc.path}\`（\`${loc.root}\`）；请 cd "${loc.root}" 后运行命令，主根不代它判定或计算指纹`);
+  lines.push(`- 入口：\`${path.join(loc.root, '.trail', 'tasks', t.id, 'brief.md')}\`（state.md 在 \`${path.join(loc.root, '.trail', 'tasks', t.id, 'state.md')}\`）`);
+  return lines;
+}
+
+function otherHint(loc, session) {
+  if (ownerBelongsTo(loc.ownerInfo, session)) return '本会话拥有它，但当前工作区不在这里：切过去推进。';
+  if (loc.ownerInfo.state === 'invalid') return '归属文件损坏（归属未知）：修复该文件，或设置 TRAIL_SESSION_ID 后 claim --takeover。';
+  if (loc.ownerInfo.state === 'owned') {
+    return session
+      ? '由其他会话持有；要接管请切到该目录运行 trail claim <id> --takeover。'
+      : '当前未识别会话不能写它；设置 TRAIL_SESSION_ID 后可切到该目录 claim。';
+  }
+  return '未认领：切到该目录后写命令会自动登记归属（需已识别会话）。';
+}
+
+function otherTasksSection(others, session, { hook }) {
+  if (others.length === 0) return [];
+  const allRemote = others.every((l) => !l.isCurrent);
+  const lines = [`## ${allRemote ? '其他工作区活跃任务' : '其他活跃任务'}`];
+  lines.push('- 以下任务不属于当前会话的当前任务，只列位置与归属，不当作推进对象：');
+  for (const loc of others) {
+    const t = loc.task;
+    const where = loc.isCurrent ? '当前工作区' : `其他工作区 \`${loc.path}\``;
+    lines.push(`- ${t.id} · ${clip(t.title, 80)}（${t.tier} · ${t.stage}）· 归属：${ownerLabel(loc.ownerInfo, session)} · ${where}`);
+    if (hook) {
+      lines.push(`  - 切换：cd "${loc.root}" 后运行 next / resume`);
+    } else {
+      lines.push(`  - 下一步（人读备注）：${t.next || '—'}${t.blockers ? ` · 阻塞：${clip(t.blockers, 120)}` : ''}`);
+      lines.push(`  - 目录 \`${loc.path}\`（\`${loc.root}\`）：cd "${loc.root}" 后运行 \`node .trail/trail.mjs next\` / \`resume\`；${otherHint(loc, session)}`);
+    }
+  }
+  return lines;
+}
+
 function nextSection(advice, { hook }) {
   if (hook) {
     const human = advice.needsHuman ? '需要人' : '无需人';
@@ -144,6 +193,17 @@ function nextSection(advice, { hook }) {
     `- 原因：${advice.reason}`,
     `- 需要人：${advice.needsHuman ? '是' : '否'} · 收尾提交需用户同意：${advice.commitConsentRequired ? '是' : '否'}`,
   ];
+}
+
+function sessionLine(session, { hook }) {
+  if (session) {
+    return hook
+      ? `> 会话：${sessionLabel(session)}`
+      : `> 会话：${sessionLabel(session)}（匿名哈希短标签；原始会话 ID 不落盘）`;
+  }
+  return hook
+    ? '> 未识别会话：设置 TRAIL_SESSION_ID 可启用会话归属。'
+    : '> 未识别会话：设置 TRAIL_SESSION_ID 可启用会话归属与跨 worktree 并行（不填时一工作区一活跃任务、不写归属）。';
 }
 
 function repoSection(root, { hook }) {
@@ -166,7 +226,7 @@ function repoSection(root, { hook }) {
   return lines;
 }
 
-function journalSection(root, { hook, active }) {
+function journalSection(root, { hook }) {
   const limit = hook ? 1 : 2;
   const entries = readJournalEntries(root, limit);
   if (entries.length === 0) return [];
@@ -184,26 +244,17 @@ function journalSection(root, { hook, active }) {
   return lines;
 }
 
-function worktreeSection(root, worktrees, { hook }) {
-  const lines = ['## worktree 活跃任务'];
-  for (const w of worktrees) {
-    const t = w.task;
-    lines.push(`- ${t.id} · ${t.title}（${t.tier} · ${t.stage}）· 目录 \`${w.path}/\``);
-    if (!hook) lines.push(`  - 下一步（人读备注）：${t.next || '—'}${t.blockers ? ` · 阻塞：${clip(t.blockers, 120)}` : ''}`);
-    lines.push(`  - 请切换到该目录（\`cd "${w.root}"\`）再运行命令；主根不代它推进，也不代它计算范围或代码指纹。`);
-  }
-  return lines;
-}
-
 /**
- * ZCode SessionStart 在没有本地或 worktree 活跃任务、但有历史时的短空闲卡。
+ * ZCode SessionStart 在没有活跃任务、但有历史时的短空闲卡。
  * 只给下一步、上次归档任务与提交、完整 resume 入口；不带决策、坑、journal、仓库或项目知识。
  */
-function buildHookIdleCard(root, lastArchived, advice, maxChars) {
+function buildHookIdleCard(root, lastArchived, advice, maxChars, session) {
   const human = advice.needsHuman ? '需要人' : '无需人';
   const consent = advice.commitConsentRequired ? ' · 收尾提交须用户同意' : '';
   const lines = [];
   lines.push(`# Trail 续接卡 · ${localIso()}`);
+  lines.push('');
+  lines.push(sessionLine(session, { hook: true }));
   lines.push('');
   lines.push('## 下一步');
   lines.push(`- 下一步：${advice.action} · ${human}${consent} · ${clip(advice.reason, 160)}`);
@@ -223,28 +274,52 @@ function buildHookIdleCard(root, lastArchived, advice, maxChars) {
 }
 
 /**
- * 生成续接卡。
+ * 生成续接卡（只读）。
  * @param {string} root
  * @param {{hook?: boolean, maxChars?: number}} opts
  */
 export function buildResume(root, { hook = false, maxChars = hook ? 2000 : 2400 } = {}) {
   const config = readConfig(root);
-  const active = listActiveTasks(root);
-  const worktrees = listWorktreeActiveTasks(root);
+  const session = resolveSession();
+  const locs = listActiveTaskLocations(root);
   const lastArchived = latestArchivedTask(root);
-  const advice = evaluateNext(root, { config });
+  const advice = evaluateNext(root, { config, session });
 
-  // 仅 hook 紧凑卡：没有本地或 worktree 活跃任务但有历史时只给短空闲卡；没有历史仍静默。
-  if (hook && active.length === 0 && worktrees.length === 0) {
-    if (!hasAnyTrailHistory(root)) return '';
-    return buildHookIdleCard(root, lastArchived, advice, maxChars);
+  // 仅 hook 紧凑卡：没有任何活跃任务但有历史时只给短空闲卡；没有任何历史仍静默。
+  if (hook && locs.all.length === 0) {
+    if (!lastArchived && readJournalEntries(root, 1).length === 0) return '';
+    return buildHookIdleCard(root, lastArchived, advice, maxChars, session);
   }
+
+  // 任务选择：本工作区可写任务优先；否则本会话在别的工作区拥有的唯一任务；否则没有当前任务。
+  const localWritable = locs.current.filter((l) => ownerAllowsWrite(l.ownerInfo, session));
+  const owned = locs.all.filter((l) => ownerBelongsTo(l.ownerInfo, session));
+  let primary = null;
+  let primaryKind = null;
+  if (localWritable.length > 0) {
+    primary = localWritable[0];
+    primaryKind = 'local';
+  } else if (owned.length === 1) {
+    primary = owned[0];
+    primaryKind = owned[0].isCurrent ? 'local' : 'remote';
+  }
+  const others = primary ? locs.all.filter((l) => !(l.root === primary.root && l.task.id === primary.task.id)) : locs.all;
 
   const lines = [];
   lines.push(`# Trail 续接卡 · ${localIso()}`);
   lines.push('');
+  lines.push(sessionLine(session, { hook }));
+  lines.push('');
   lines.push(...nextSection(advice, { hook }));
   lines.push('');
+  if (hook && (advice.action === 'blocked' || advice.action === 'idle') && locs.all.length > 0) {
+    const localOccupied = localWritable.length === 0 && locs.current.length > 0;
+    const shortHint = localOccupied
+      ? '接管用 trail claim <id> --takeover；并行新任务用 --worktree（Trail 调 Git 建目录/分支，不依赖宿主工具）。'
+      : '进入对应目录用 cd；并行新任务用 --worktree（Trail 调 Git 建目录/分支，不依赖宿主工具），接管用 trail claim <id> --takeover。';
+    lines.push(`- 提示：${shortHint}`);
+    lines.push('');
+  }
   const indexPath = trailPaths(root).index;
   if (exists(indexPath)) {
     lines.push('## 项目知识');
@@ -252,26 +327,41 @@ export function buildResume(root, { hook = false, maxChars = hook ? 2000 : 2400 
     lines.push('');
   }
 
-  if (active.length > 0) {
-    const primary = active[0];
-    lines.push(...taskSection(root, primary, config, { hook, active: true }));
-    if (active.length > 1) {
+  if (primaryKind === 'local' && primary) {
+    lines.push(...taskSection(root, primary.task, config, { hook, active: true }));
+    if (localWritable.length > 1) {
       lines.push('');
-      lines.push(`> 另有 ${active.length - 1} 个活跃任务：${active.slice(1).map((t) => t.id).join('、')}（v1 建议一次只做一个）`);
+      lines.push(
+        `> 当前工作区另有 ${localWritable.length - 1} 个可写活跃任务：${localWritable
+          .slice(1)
+          .map((l) => l.task.id)
+          .join('、')}（记录矛盾：一个工作区只允许一个活跃任务，请人确认保留哪个）`,
+      );
     }
     lines.push('');
     if (!hook) {
-      lines.push(...journalSection(root, { hook, active: true }));
-      if (readJournalEntries(root, 1).length > 0) lines.push('');
+      const js = journalSection(root, { hook, active: true });
+      if (js.length) {
+        lines.push(...js);
+        lines.push('');
+      }
     }
-    if (worktrees.length > 0) {
-      lines.push(...worktreeSection(root, worktrees, { hook }));
+    if (others.length > 0) {
+      lines.push(...otherTasksSection(others, session, { hook }));
       lines.push('');
     }
     lines.push(...repoSection(root, { hook }));
-  } else if (worktrees.length > 0) {
-    // 主根没有本地活跃任务，但有 worktree 活跃任务：只给切换指针，不展示上一任务卡。
-    lines.push(...worktreeSection(root, worktrees, { hook }));
+  } else if (primaryKind === 'remote' && primary) {
+    lines.push(...remoteTaskSection(primary, session));
+    lines.push('');
+    if (others.length > 0) {
+      lines.push(...otherTasksSection(others, session, { hook }));
+      lines.push('');
+    }
+    lines.push(...repoSection(root, { hook }));
+  } else if (others.length > 0) {
+    // 没有当前会话的当前任务：只列其他活跃任务与位置/归属，不当作当前任务建议，也不展示上次任务卡。
+    lines.push(...otherTasksSection(others, session, { hook }));
     if (!hook) {
       lines.push('');
       lines.push(...repoSection(root, { hook }));
@@ -314,34 +404,57 @@ export function buildResume(root, { hook = false, maxChars = hook ? 2000 : 2400 
 /** 无活跃任务且无任何记录时，hook 不注入（返回空字符串）。 */
 export function hasAnyTrailHistory(root) {
   return (
-    listActiveTasks(root).length > 0 ||
-    listWorktreeActiveTasks(root).length > 0 ||
+    listActiveTaskLocations(root).all.length > 0 ||
     latestArchivedTask(root) !== null ||
     readJournalEntries(root, 1).length > 0
   );
 }
 
-/** UserPromptSubmit 的短面包屑：有本地或 worktree 活跃任务时输出，带动作、截断原因与人读备注。 */
+/** UserPromptSubmit 的短面包屑：有活跃任务时输出，带动作、截断原因、提示与人读备注。 */
 export function buildBreadcrumb(root) {
-  const active = listActiveTasks(root);
-  const worktrees = listWorktreeActiveTasks(root);
-  if (active.length === 0 && worktrees.length === 0) return '';
-  const advice = evaluateNext(root, { config: readConfig(root) });
-  let subject;
+  const config = readConfig(root);
+  const session = resolveSession();
+  const locs = listActiveTaskLocations(root);
+  if (locs.all.length === 0) return '';
+  const advice = evaluateNext(root, { config, session });
+  const localWritable = locs.current.filter((l) => ownerAllowsWrite(l.ownerInfo, session));
+  const owned = locs.all.filter((l) => ownerBelongsTo(l.ownerInfo, session));
+  let subject = '';
   let note = '';
-  if (active.length > 0) {
-    const t = active[0];
+  let hint = '';
+  if (localWritable.length > 0) {
+    const loc = localWritable[0];
+    const t = loc.task;
     subject = `活跃任务 ${t.id}（${t.tier}/${t.stage}）：${clip(t.title, 60)}`;
     note = t.next ? `；人读备注（state.next）：${clip(t.next, 60)}` : '';
-    if (worktrees.length > 0) note += `；另有 worktree 活跃任务：${worktrees.map((w) => `${w.task.id}（${w.path}）`).join('、')}`;
-  } else if (worktrees.length === 1) {
-    const w = worktrees[0];
-    subject = `worktree 活跃任务 ${w.task.id}（${w.task.tier}/${w.task.stage}）：${clip(w.task.title, 60)}，目录 ${w.path}/`;
+    const rest = locs.all.filter((l) => l !== loc);
+    if (rest.length > 0) {
+      note += `；另有活跃任务：${rest
+        .map((l) => `${l.task.id}（目录 ${l.path}，${ownerLabel(l.ownerInfo, session)}）`)
+        .join('、')}`;
+    }
+    if (localWritable.length > 1) {
+      hint = '当前工作区有多个活跃任务，请人确认保留哪个；并行用 --worktree（Trail 调用 Git 建目录/分支，不依赖宿主工具）';
+    }
+  } else if (owned.length === 1) {
+    const loc = owned[0];
+    const t = loc.task;
+    subject = `本会话任务 ${t.id}（${t.tier}/${t.stage}）：${clip(t.title, 60)}，在其他工作区目录 ${loc.path}`;
+    hint = `请 cd "${loc.root}" 后运行 next/resume；主根不代它判定`;
+  } else if (locs.all.length === 1) {
+    const loc = locs.all[0];
+    const t = loc.task;
+    subject = `活跃任务 ${t.id}（${t.tier}/${t.stage}）：${clip(t.title, 60)}（${loc.isCurrent ? '当前工作区' : `目录 ${loc.path}`}，归属：${ownerLabel(loc.ownerInfo, session)}）`;
+    hint = loc.isCurrent
+      ? '接管用 claim <id> --takeover；并行新任务用 --worktree（Trail 调用 Git 建目录/分支，不依赖宿主工具）'
+      : '请 cd 到该目录处理；并行新任务用 --worktree（Trail 调用 Git 建目录/分支，不依赖宿主工具）';
   } else {
-    const refs = worktrees.map((w) => `${w.task.id}（${w.path}/）`).join('、');
-    subject = `worktree 有 ${worktrees.length} 个活跃任务（不自动选）：${refs}`;
+    subject = `有 ${locs.all.length} 个活跃任务（不自动选）：${locs.all
+      .map((l) => `${l.task.id}（目录 ${l.path}，${ownerLabel(l.ownerInfo, session)}）`)
+      .join('、')}`;
+    hint = 'cd 到对应目录处理或 claim --takeover；并行新任务用 --worktree（Trail 调用 Git 建目录/分支，不依赖宿主工具）';
   }
-  return `[trail] ${subject}。建议：${advice.action}（${advice.needsHuman ? '需要人' : '无需人'}）：${clip(advice.reason, 150)}${note}。需要上下文运行 resume。`;
+  return `[trail] ${subject}。建议：${advice.action}（${advice.needsHuman ? '需要人' : '无需人'}）：${clip(advice.reason, 150)}${hint ? `。提示：${hint}` : ''}${note}。需要上下文运行 resume。`;
 }
 
 export function journalFileExists(root) {

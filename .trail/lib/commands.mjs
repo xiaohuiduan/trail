@@ -38,7 +38,8 @@ import {
   createTask,
   resolveActiveTask,
   listActiveTasks,
-  listWorktreeActiveTasks,
+  listActiveTaskLocations,
+  listArchivedTasks,
   latestArchivedTask,
   readEvidenceRuns,
   parseBriefAcs,
@@ -57,6 +58,22 @@ import {
   journalFiles,
 } from './store.mjs';
 import {
+  resolveSession,
+  sessionLabel,
+  ownerLabel,
+  ownerStoredLabel,
+  makeOwner,
+  readOwner,
+  ownersDir,
+  ownerFileRel,
+  createOwnerExclusive,
+  writeOwner,
+  removeOwner,
+  ensureTaskWritable,
+  claimOwner,
+  ownerBelongsTo,
+} from './session.mjs';
+import {
   ensureGitRepo,
   computeFingerprints,
   assertCommitReady,
@@ -66,7 +83,9 @@ import {
   changedFiles,
   getHead,
   git,
+  mainWorktreeRoot,
 } from './git.mjs';
+import { cleanupTrailWorktrees, scanCleanup } from './cleanup.mjs';
 import { buildResume, buildBreadcrumb, evidenceStatus } from './resume.mjs';
 import {
   readTaskFile,
@@ -129,9 +148,16 @@ export function helpText() {
 
 日常：
   new <slug> --title "标题" [--tier standard|deep] [--worktree] [--allow-dirty]
-      新建任务（一次只允许一个活跃任务；Quick 小修不建任务；config.checks 为空时警告但不阻止）
+      新建任务（一个工作区一次只允许一个活跃任务；Quick 小修不建任务；config.checks 为空时警告但不阻止）
       工作区有未提交改动时默认拒绝：先 commit/stash，或显式 --allow-dirty 记 dirty_at_start 并在 close 警告；
-      --worktree 是显式高级选项：从 HEAD 在 .trail/worktrees/<slug> 建独立分支/worktree，之后要在该目录工作，不自动合并或清理
+      --worktree：从 HEAD 在 .trail/worktrees/<slug> 建独立分支/worktree（目录和分支由 Trail 调用 Git 创建，不需要当前 agent 工具内置的 worktree 功能），之后要在该目录工作；其他工作区有任务时可以并行，不自动合并或清理（收尾合并后用 trail cleanup）
+      当前工作区已有其他任务时拒绝并给出可照抄的 --worktree 命令；已识别会话最多持有一个未归档任务（TRAIL_SESSION_ID > DSH_SESSION_ID > ZCODE_SESSION_ID > CLAUDE 兼容变量）
+  claim [id] [--takeover]
+      把当前工作区的活跃任务认领给当前会话（写入 .trail/.runtime/owners/<id>.json，不提交）；不传 id 时要求当前工作区恰好一个活跃任务
+      未识别会话失败并提示设置 TRAIL_SESSION_ID；已被其他会话持有需 --takeover 才能接管；不修改任务记录、证据或 journal
+  cleanup [--dry-run] [slug...]
+      只在主工作树运行：清理 .trail/worktrees/<slug> 下由 Trail 创建、任务已归档、worktree 干净、分支 trail/<slug> 已合入主工作树当前分支且未 locked 的 linked worktree
+      顺序为先 git worktree remove（不带 --force）再 git branch -d trail/<slug>；不满足条件跳过并给出原因，--dry-run 只列出，不删归档/journal/任务记录，不提供强制删除
   approve [id] --note "用户原话"
       用户明确批准简报后写入批准时间与范围摘要（approved_scope）；--note 必填且去空白后非空（照录原话，只是协作记录，不证明身份）；standard/deep 收尾硬门之一
       批准后改了 brief（Deep 还含 design/plan）须请用户重新确认，再带新 --note 重新批准；原样重复批准被拒
@@ -144,17 +170,18 @@ export function helpText() {
       已有 review.md 时只读查看独立评审要求/状态，不签章；需要评审且尚无 review.md、且批准/证据/检查均有效时，仍会自动生成带审阅目标的 review-pack.md 与 review.md 骨架（不代写 reviewer 回执）
       --prepare：在批准/证据/检查有效时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）；条件不满足只报原因、不写目标；不覆盖已有 review.md
   close [id] [--type feat|fix|...] [--message "..."] [--no-commit] [--commit]
-      收尾：校验绑定当前状态的硬门 → 写 journal → 归档 → 默认一个原子 commit
+      收尾：校验绑定当前状态的硬门 → 写 journal → 归档 → 默认一个原子 commit（不提交 .trail/.runtime/ 与 .trail/NOW.md）；在 linked worktree 收尾后提示合并后运行 trail cleanup
   close --quick --title "..." --why "..." --what "..." --verify "命令 + 结果" [--pitfall "..."] [--type ...] [--message "..."] [--no-commit]
-      Quick 小修通道：不建任务卷宗；写一条 journal +（默认）提交；有本根或 worktree 活跃任务时拒绝（一次只允许一个活跃任务）
+      Quick 小修通道：不建任务卷宗；写一条 journal +（默认）提交；当前工作区已有活跃任务时拒绝（其他 worktree 的任务不影响本工作区 Quick）
   next              只读判定当前活跃任务的下一步：动作、原因、是否需要人、收尾提交是否需用户同意
       按批准范围绑定、阻塞、阶段、check 结论/AC 覆盖与回执、证据新鲜完整与范围、评审目标/回执/结论判定；
-      主根会只读扫描 .trail/worktrees/* 的活跃任务：本地没有而 worktree 有、或多处同时有活跃任务时返回 blocked 并列出任务与目录，要求切过去或请人确认，不自动选
+      发现所有已注册 worktree（git worktree list；不可用时回退 .trail/worktrees/*）：一个工作区最多一个活跃任务，多工作区各有任务是正常并行
+      本会话任务在别的 worktree 时给切换指针（blocked）；本工作区任务由其他会话持有或归属未知时返回 blocked 并给出 claim --takeover 或 --worktree 的具体提示（目录/分支由 Trail 调用 Git 创建，不依赖宿主工具）；主根不代其他工作区判定或计算证据指纹
       不读聊天历史，不用 state.next 路由（它只是人读备注），不改任务记录或工作区
-  resume            只读生成续接卡：复述上次目标/进展/决策/坑/证据与 trail next 的机器建议；--hook 为紧凑版（无活跃任务时只给短空闲摘要），不自动推进
+  resume            只读生成续接卡：复述上次目标/进展/决策/坑/证据与 trail next 的机器建议；--hook 为紧凑版（无活跃任务时只给短空闲摘要），不自动推进；按当前会话归属选当前任务，其他活跃任务只列目录与归属
   recall <词...>    在 .trail/ 与项目知识/文档中按关键词找原文（路径:行号）；顶部 frontmatter 的 status: superseded / superseded_by 会标出替代链（最多 5 跳）
-  status            一屏看本根与 worktree 活跃任务 / 最近归档 / journal / 未提交改动
-  doctor            自检安装、技能、AGENTS 块、配置、hook 与本根/worktree 活跃任务
+  status            一屏看所有已发现工作区的活跃任务（本会话 / 其他会话标签 / 未认领 / 归属未知 + 目录）、可清理 worktree、最近归档/journal、当前仓库状态
+  doctor            自检安装、技能、AGENTS 块、配置、hook、归属文件、NOW.md 跟踪与 Git 忽略/合并属性，以及各工作区活跃任务（多工作区各有任务是正常状态）
 
 续接（共享技能 10 个：think / build / check / finish / continue / resume / recall / review / debug / gotchas）：
   trail-continue（DSH /trail-continue，ZCode 同名命令）是主 agent 的编排入口：显式续接，或用户说「继续 / 接着做 / 推进下一步」且有活跃任务时加载。
@@ -190,7 +217,9 @@ export function helpText() {
   .trail/tasks/<YYYY-MM-DD-slug>/     活跃任务卷宗
   .trail/archive/YYYY-MM/<id>/        已归档任务（永不删除）
   .trail/journal/YYYY-MM.md           追加式短记录
-  .trail/NOW.md                       自动生成，不要手改
+  .trail/.gitattributes               journal/*.md merge=union（受管）
+  .trail/.runtime/owners/<id>.json    本机会话归属（不提交）
+  .trail/NOW.md                       本机自动生成的派生缓存，不提交；不要手改
   .trail/voice.md                     语气契约；写 brief/journal/ADR 前必读
   .trail/INDEX.md                     项目知识目录（去哪儿找什么）
 
@@ -203,6 +232,8 @@ export function helpText() {
   node .trail/trail.mjs verify --red --cmd "npm test -- --grep 复现"
   node .trail/trail.mjs close --type feat
   node .trail/trail.mjs close --quick --title "按钮文案改为保存" --why "与设计稿一致" --what "改 src/App.vue 按钮文案" --verify "npm test — 12 passed"
+  node .trail/trail.mjs claim 2026-12-23-add-tag-filter
+  node .trail/trail.mjs cleanup --dry-run
   node .trail/trail.mjs resume
   node .trail/trail.mjs next
   node .trail/trail.mjs recall 按标签筛选
@@ -224,7 +255,8 @@ export function cmdNew(root, argv) {
   });
   if (flags.help) {
     console.log('用法：trail new <slug> --title "标题" [--tier standard|deep] [--why "为什么"] [--worktree] [--allow-dirty]');
-    console.log('工作区有未提交改动时默认拒绝；--worktree 在 .trail/worktrees/<slug> 建独立 worktree/分支；--allow-dirty 记录 dirty_at_start。');
+    console.log('一个工作区一次只允许一个活跃任务；--worktree 在 .trail/worktrees/<slug> 建独立 worktree/分支（目录和分支由 Trail 调用 Git 创建，不依赖宿主工具有 worktree 功能；其他工作区有任务时可并行）。');
+    console.log('工作区有未提交改动时默认拒绝；--allow-dirty 记录 dirty_at_start。');
     return 0;
   }
   const slug = positionals[0];
@@ -232,20 +264,38 @@ export function cmdNew(root, argv) {
   if (flags.worktree && flags['allow-dirty']) fail('--worktree 与 --allow-dirty 不能同时使用。');
   if (!flags.title || !String(flags.title).trim()) fail('需要 --title "一句话标题"。');
   ensureGitRepo(root);
-  const active = listActiveTasks(root);
-  if (active.length > 0) {
-    fail(`已有活跃任务 ${active[0].id}。v1 一次只允许一个活跃任务；先收尾它（trail close），再开新任务。`);
-  }
-  const worktreeActive = listWorktreeActiveTasks(root);
-  if (worktreeActive.length > 0) {
-    const refs = worktreeActive.map((w) => `${w.task.id}（目录 ${w.path}）`).join('、');
-    fail(`worktree 里已有活跃任务：${refs}。v1 一次只允许一个活跃任务；请切换到该 worktree 目录继续或先收尾它，再开新任务。`);
-  }
   const config = readConfig(root);
   const tier = flags.tier || (config.defaultTier === 'deep' ? 'deep' : 'standard');
   if (!['standard', 'deep'].includes(tier)) fail('任务档位只能是 standard 或 deep；Quick 小修直接改完用 `trail close --quick ...`，不建任务。');
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug || '') || slug.length > 48) {
     fail('slug 只能是小写字母、数字和连字符（例：add-tag-filter），长度 ≤ 48。');
+  }
+  const session = resolveSession();
+  const title = String(flags.title).trim();
+  const tierArg = flags.tier ? ` --tier ${tier}` : '';
+  const copyableWorktree = `node .trail/trail.mjs new ${slug} --title "${title.replace(/"/g, '\\"')}"${tierArg} --worktree`;
+  const worktreeNote =
+    '目录和分支由 Trail 调用 Git 创建，不需要当前 agent 工具内置 worktree 功能（--worktree 是 Trail 的选项，不依赖宿主工具）。';
+  if (session) {
+    const locs = listActiveTaskLocations(root);
+    const mine = locs.all.filter((l) => ownerBelongsTo(l.ownerInfo, session));
+    if (mine.length > 0) {
+      const refs = mine
+        .map((l) => `${l.task.id}（${l.task.title}，目录 ${l.path}${l.path === '.' ? `（${l.root}）` : ''}）`)
+        .join('、');
+      fail(
+        `当前会话 ${sessionLabel(session)} 已有未归档任务：${refs}。一个已识别会话最多持有一个活跃任务；先切到对应目录收尾它（trail close ${mine[0].task.id}），或用其他会话 / 设置不同的 TRAIL_SESSION_ID 再新建。`,
+      );
+    }
+  }
+  const localActive = listActiveTasks(root);
+  if (!flags.worktree && localActive.length > 0) {
+    const holder = ownerLabel(readOwner(root, localActive[0].id), session);
+    fail(
+      `当前工作区已有活跃任务 ${localActive[0].id}（归属：${holder}）。一个工作区一次只允许一个活跃任务；先收尾它（trail close），或改用独立工作树：\n` +
+        `  ${copyableWorktree}\n  ` +
+        worktreeNote,
+    );
   }
   const dirty = changedFiles(root);
   if (dirty.length > 0 && !flags['allow-dirty'] && !flags.worktree) {
@@ -294,12 +344,18 @@ export function cmdNew(root, argv) {
   const statePatch = { start_head: getHead(taskRoot) || '' };
   if (flags['allow-dirty'] && dirty.length > 0) statePatch.dirty_at_start = dirty.join(', ');
   updateState(taskRoot, task.dir, statePatch);
-  if (taskRoot !== root) writeNow(root);
+  if (session) {
+    const owner = makeOwner(session);
+    if (!createOwnerExclusive(taskRoot, task.id, owner)) writeOwner(taskRoot, task.id, owner);
+  }
+  writeNow(taskRoot);
   console.log(ok(`已创建任务 ${task.id}（${task.tier}）`));
+  if (session) console.log(`  会话归属：${sessionLabel(session)}（.trail/.runtime/owners/${task.id}.json，不提交）`);
   if (flags.worktree) {
     console.log(`  worktree：${rel(root, taskRoot)} · 分支 ${worktreeBranch}（主工作区未动）`);
     console.log(`  目录：${rel(root, path.join(taskRoot, '.trail', 'tasks', task.id))}/`);
     console.log(`  之后请在该 worktree 里工作：cd "${taskRoot}"，再运行 node .trail/trail.mjs ...`);
+    console.log(`  收尾合并：在该 worktree 内 trail close 后合并分支（普通 git merge），再在主工作树运行 node .trail/trail.mjs cleanup 清理该 worktree 与已合入分支。`);
   } else {
     console.log(`  目录：.trail/tasks/${task.id}/`);
   }
@@ -307,6 +363,93 @@ export function cmdNew(root, argv) {
   if (task.tier === 'deep') console.log('  Deep 档需同时完成 design.md 与 plan.md，再请求批准。');
   if (readConfig(taskRoot).checks.length === 0) {
     console.log(warn('.trail/config.json 的 checks 为空：trail verify 前先在里面配置检查命令，或临时用 trail verify --cmd "..."。'));
+  }
+  return 0;
+}
+
+export function cmdClaim(root, argv) {
+  const { flags, positionals } = parseArgs(argv, {
+    takeover: { type: 'boolean' },
+    task: { type: 'string' },
+    help: { type: 'boolean' },
+  });
+  if (flags.help) {
+    console.log('用法：trail claim [id] [--takeover]');
+    console.log('把当前工作区的活跃任务认领给当前会话：写入 .trail/.runtime/owners/<id>.json（不提交、不改 state.md、不写 journal）。');
+    console.log('不传 id 时要求当前工作区恰好一个活跃任务；未识别会话失败并提示设置 TRAIL_SESSION_ID。');
+    console.log('已被其他会话持有或归属文件损坏时默认拒绝；带 --takeover 覆盖归属（用于换会话继续旧任务）。');
+    return 0;
+  }
+  ensureGitRepo(root);
+  const task = resolveActiveTask(root, flags.task || positionals[0]);
+  const session = resolveSession();
+  const result = claimOwner(root, task.id, session, { takeover: Boolean(flags.takeover) });
+  if (result.action === 'already') {
+    console.log(ok(`任务 ${task.id} 已由当前会话 ${sessionLabel(session)} 持有（无需重复认领）。`));
+    return 0;
+  }
+  if (result.action === 'claimed') {
+    console.log(ok(`已认领任务 ${task.id}：归属当前会话 ${sessionLabel(session)}（${ownerFileRel(task.id)}，不提交）。`));
+  } else if (result.action === 'taken') {
+    const prev = result.previous ? `${result.previous.host}:${result.previous.session.slice(0, 8)}` : '原会话';
+    console.log(ok(`已接管任务 ${task.id}：归属从 ${prev} 转给当前会话 ${sessionLabel(session)}（${ownerFileRel(task.id)}，不提交）。`));
+    console.log('  原会话之后的写命令会被拒绝；任务记录、证据与 journal 未被改动。');
+  } else {
+    console.log(ok(`已修复归属文件并认领任务 ${task.id}：归属当前会话 ${sessionLabel(session)}（${ownerFileRel(task.id)}，不提交）。`));
+  }
+  console.log('  下一步：运行 trail next 或按 trail-continue 推进。');
+  return 0;
+}
+
+export function cmdCleanup(root, argv) {
+  const { flags, positionals } = parseArgs(argv, {
+    'dry-run': { type: 'boolean' },
+    help: { type: 'boolean' },
+  });
+  if (flags.help) {
+    console.log('用法：trail cleanup [--dry-run] [slug...]');
+    console.log('只在主工作树运行；只处理 .trail/worktrees/<slug> 下由 Trail 调用 Git 创建且已注册的 linked worktree。');
+    console.log('条件：任务已归档且无活跃任务、工作区干净、分支 trail/<slug> 已合入主工作树当前分支、未 locked、目录存在。');
+    console.log('先 git worktree remove（不带 --force）确认成功后 git branch -d trail/<slug>；不满足条件跳过并说明原因，不删归档/journal/任务记录，不提供强制删除。');
+    return 0;
+  }
+  ensureGitRepo(root);
+  const dryRun = Boolean(flags['dry-run']);
+  const result = cleanupTrailWorktrees(root, { dryRun, slugs: positionals });
+  if (!result.ok) {
+    console.error(bad(result.error));
+    return 1;
+  }
+  console.log(
+    info(
+      `清理 Trail worktree（主工作树 ${result.mainRoot} · 当前分支 ${result.mainBranch || '—'}）${dryRun ? ' · dry-run（只列出，不删除）' : ''}`,
+    ),
+  );
+  if (result.items.length === 0) {
+    console.log('  没有已注册的 `.trail/worktrees/<slug>` Trail worktree 可处理。');
+    return 0;
+  }
+  let failed = 0;
+  let planned = 0;
+  for (const item of result.items) {
+    if (item.status === 'planned') {
+      planned += 1;
+      console.log(`${ok('将清理')} ${item.path} 与分支 trail/${item.slug}（已归档、干净、已合入 ${result.mainBranch}）`);
+    } else if (item.status === 'removed') {
+      console.log(`${ok('已清理')} ${item.reason}`);
+    } else if (item.status === 'failed') {
+      failed += 1;
+      console.log(`${bad('失败')} ${item.path}（${item.slug}）：${item.reason}`);
+    } else {
+      console.log(`${warn('跳过')} ${item.path}（${item.slug}）：${item.reason}`);
+    }
+  }
+  if (dryRun && planned > 0) {
+    console.log(`  下一步：确认后运行 node .trail/trail.mjs cleanup${positionals.length ? ` ${positionals.join(' ')}` : ''} 删除以上 worktree 与已合并分支；不提供强制删除。`);
+  }
+  if (failed > 0) {
+    console.error(bad(`有 ${failed} 项清理失败（详见上）；其余项照常处理，失败项未强制删除。`));
+    return 1;
   }
   return 0;
 }
@@ -328,6 +471,7 @@ export function cmdApprove(root, argv) {
     fail('approve 缺少 --note "<用户明确批准的原话>"（不能为空或只有空白）：请照录用户明确批准本次简报的话；它只是协作记录，不证明身份。');
   }
   const task = resolveActiveTask(root, flags.task || positionals[0]);
+  ensureTaskWritable(root, task);
   const { errors } = approvalReadiness(task);
   if (errors.length > 0) {
     console.error(bad(`不能批准任务 ${task.id}：`));
@@ -372,6 +516,7 @@ export function cmdCheckpoint(root, argv) {
     return 0;
   }
   const task = resolveActiveTask(root, flags.task || positionals[0]);
+  ensureTaskWritable(root, task);
   if (flags.stage && !['think', 'build', 'check', 'finish'].includes(flags.stage)) fail('--stage 只能是 think / build / check / finish');
   if (flags.next === undefined && flags.stage === undefined && flags.blockers === undefined) {
     fail('至少给一个：--next "..." / --stage ... / --blockers "..."');
@@ -493,6 +638,7 @@ export async function cmdVerify(root, argv) {
     return 0;
   }
   const task = resolveActiveTask(root, flags.task || positionals[0]);
+  ensureTaskWritable(root, task);
   ensureGitRepo(root);
   const config = readConfig(root);
   let checks;
@@ -627,6 +773,7 @@ export function cmdReview(root, argv) {
   const packPath = path.join(task.dir, 'review-pack.md');
 
   const autoPrepare = !flags.prepare && req.required && !exists(reviewPath);
+  if (flags.prepare || autoPrepare) ensureTaskWritable(root, task);
   if (flags.prepare || autoPrepare) {
     const ts = reviewTargetState(root, task, config);
     if (!ts.ok) {
@@ -741,12 +888,10 @@ function closeQuick(root, flags) {
   const config = readConfig(root);
   const active = listActiveTasks(root);
   if (active.length > 0) {
-    fail(`有活跃任务 ${active[0].id}：先收尾它，或等它完成后再走 Quick（v1 收尾提交整个工作区，避免把任务改动混进 Quick）。`);
-  }
-  const worktreeActive = listWorktreeActiveTasks(root);
-  if (worktreeActive.length > 0) {
-    const refs = worktreeActive.map((w) => `${w.task.id}（目录 ${w.path}）`).join('、');
-    fail(`worktree 里已有活跃任务：${refs}。v1 一次只允许一个活跃任务；请切换到对应 worktree 目录先收尾它，再走 Quick。`);
+    const holder = ownerLabel(readOwner(root, active[0].id), resolveSession());
+    fail(
+      `当前工作区有活跃任务 ${active[0].id}（归属：${holder}）：先收尾它（trail close），或等它完成后再走 Quick（close --quick 提交整个当前工作区，避免把任务改动混进 Quick）。其他 worktree 里的任务不影响本工作区 Quick。`,
+    );
   }
   for (const k of ['title', 'why', 'what', 'verify']) {
     if (!flags[k] || !String(flags[k]).trim()) fail(`Quick 需要 --${k} "..."（title / why / what / verify 都必填）`);
@@ -849,6 +994,7 @@ function closeTask(root, flags, idArg) {
   const config = readConfig(root);
   const task = resolveActiveTask(root, flags.task || idArg);
   if (task.tier === 'quick') fail(`任务 ${task.id} 不是任务卷宗档位；Quick 直接走 close --quick。`);
+  ensureTaskWritable(root, task);
   const type = flags.type || 'chore';
   if (!COMMIT_TYPES.includes(type)) fail(`--type 只能是：${COMMIT_TYPES.join(' / ')}`);
   const force = Boolean(flags.force);
@@ -913,6 +1059,7 @@ function closeTask(root, flags, idArg) {
   if (wantCommit) {
     commit = commitAll(root, resolveCommitMessage(flags, type, task.title, task.id));
   }
+  removeOwner(root, task.id);
 
   console.log(ok(`已收尾并归档：${task.id}`));
   console.log(`  归档：${rel(root, archiveDir)}/`);
@@ -922,6 +1069,18 @@ function closeTask(root, flags, idArg) {
   else console.log(warn('未提交（--no-commit 或配置 commit=false）；代码与记录留在工作区，记得自己提交并带上任务 ID。'));
   if (force) console.log(warn(`本次收尾带 --force（原因：${reason}），已在 state 与 journal 留痕。`));
   console.log('  下一步：新会话运行 `node .trail/trail.mjs resume` 可看到这次交接；或继续下一个任务。');
+  const mainRoot = mainWorktreeRoot(root);
+  if (mainRoot) {
+    let branch = '';
+    try {
+      branch = getBranch(root);
+    } catch {
+      /* ignore */
+    }
+    console.log(
+      `  你在 linked worktree 中收尾${branch && branch !== '(unknown)' ? `（分支 ${branch}）` : ''}：把该分支合并进主工作树当前分支后，到主工作树运行 \`node .trail/trail.mjs cleanup --dry-run\` 查看，再运行 \`node .trail/trail.mjs cleanup\` 删除这个 worktree 和已合并分支。`,
+    );
+  }
   return 0;
 }
 
@@ -985,8 +1144,8 @@ export function cmdStatus(root, argv) {
     return 0;
   }
   const config = readConfig(root);
-  const active = listActiveTasks(root);
-  const worktrees = listWorktreeActiveTasks(root);
+  const session = resolveSession();
+  const locs = listActiveTaskLocations(root);
   const last = latestArchivedTask(root);
   const entries = readJournalEntries(root, 1);
   let branch = '(unknown)';
@@ -997,29 +1156,43 @@ export function cmdStatus(root, argv) {
   } catch {
     /* ignore */
   }
-  console.log(`Trail ${VERSION} · ${localIso()}`);
+  console.log(`Trail ${VERSION} · ${localIso()} · 会话：${session ? sessionLabel(session) : '未识别（设置 TRAIL_SESSION_ID 可启用会话归属）'}`);
   console.log('');
   console.log('活跃任务：');
-  if (active.length === 0) console.log(worktrees.length > 0 ? '  （本根无）' : '  （无）');
-  for (const t of active) {
-    console.log(`  - ${t.id} · ${t.title}（${t.tier} · ${t.stage}）`);
-    console.log(`    下一步：${t.next || '—'}${t.blockers ? ` · 阻塞：${t.blockers}` : ''}`);
-    if (t.approvedAt) {
-      const ag = approvalGate(t);
-      const scopeNote = ag.ok ? '' : ag.state === 'changed' ? '（批准范围已变化，需重新批准）' : ag.state === 'unconfirmed' ? '（缺 approved_scope，需重新批准确认）' : '（批准范围未确认）';
-      console.log(`    批准：${t.approvedAt}${scopeNote}`);
-    }
-    const es = evidenceStatus(root, t, config);
-    console.log(`    验证：${es.label}`);
-  }
-  if (worktrees.length > 0) {
-    console.log('');
-    console.log('worktree 活跃任务：');
-    for (const w of worktrees) {
-      const t = w.task;
-      console.log(`  - ${t.id} · ${t.title}（${t.tier} · ${t.stage}）· 目录 \`${w.path}/\``);
+  if (locs.all.length === 0) {
+    console.log('  （无）');
+  } else {
+    for (const loc of locs.all) {
+      const t = loc.task;
+      const where = loc.isCurrent ? '当前工作区' : '其他工作区';
+      console.log(`  - [${where}] ${t.id} · ${t.title}（${t.tier} · ${t.stage}）`);
+      console.log(`    归属：${ownerLabel(loc.ownerInfo, session)} · 目录：\`${loc.path}\``);
       console.log(`    下一步：${t.next || '—'}${t.blockers ? ` · 阻塞：${t.blockers}` : ''}`);
-      console.log('    请切到该目录运行命令；主根不代它推进，也不代它计算范围或代码指纹。');
+      if (loc.isCurrent) {
+        if (t.approvedAt) {
+          const ag = approvalGate(t);
+          const scopeNote = ag.ok ? '' : ag.state === 'changed' ? '（批准范围已变化，需重新批准）' : ag.state === 'unconfirmed' ? '（缺 approved_scope，需重新批准确认）' : '（批准范围未确认）';
+          console.log(`    批准：${t.approvedAt}${scopeNote}`);
+        }
+        const es = evidenceStatus(root, t, config);
+        console.log(`    验证：${es.label}`);
+      } else {
+        console.log(`    请切到该目录（\`cd "${loc.root}"\`）运行命令；主根不代它推进，也不代它计算范围或代码指纹。`);
+      }
+    }
+    console.log('');
+    console.log('提示：并行新任务用 node .trail/trail.mjs new <slug> --title "<标题>" --worktree（目录和分支由 Trail 调用 Git 创建，不依赖宿主工具）；新会话继续旧任务用 trail claim <id>（必要时 --takeover）。');
+  }
+  const clean = scanCleanup(root);
+  if (clean.ok) {
+    const ready = clean.items.filter((it) => it.cleanable);
+    if (ready.length > 0) {
+      console.log('');
+      console.log('可清理 worktree：');
+      for (const it of ready) {
+        console.log(`  - ${it.path} · 分支 trail/${it.slug}（已归档、干净、已合入主工作树当前分支 ${clean.mainBranch}）`);
+      }
+      console.log('    运行 `node .trail/trail.mjs cleanup --dry-run` 查看，`node .trail/trail.mjs cleanup` 清理（不提供强制删除）。');
     }
   }
   console.log('');
@@ -1350,26 +1523,120 @@ export function cmdDoctor(root, argv) {
     add('warn', 'ZCode hooks', '没有 .zcode/config.json：ZCode 不会自动注入续接卡；DSH 不受影响');
   }
 
-  // active tasks
-  const active = listActiveTasks(root);
-  const worktrees = listWorktreeActiveTasks(root);
-  const activeTotal = active.length + worktrees.length;
-  if (activeTotal === 0) add('pass', '活跃任务', '无（可开新任务，或 Quick 小修）');
-  else if (activeTotal > 1) {
-    const where = [];
-    if (active.length > 0) where.push(`本根：${active.map((t) => t.id).join('、')}`);
-    if (worktrees.length > 0) where.push(`worktree：${worktrees.map((w) => `${w.task.id}（${w.path}）`).join('、')}`);
-    add('warn', '活跃任务', `有 ${activeTotal} 个：${where.join('；')}（v1 一次只允许一个，请确认保留哪个）`);
-  } else if (worktrees.length === 1) {
-    const w = worktrees[0];
-    add('pass', '活跃任务', `${w.task.id} · ${w.task.tier}/${w.task.stage} · worktree ${w.path}（主根不代推进，请切到该目录）`);
+  // Git 合并与本地缓存规则
+  let trackedNow = false;
+  try {
+    const r = git(root, ['ls-files', '--', '.trail/NOW.md'], { allowFailure: true });
+    trackedNow = r.status === 0 && String(r.stdout || '').trim().length > 0;
+  } catch {
+    trackedNow = false;
+  }
+  if (trackedNow) {
+    add('warn', 'NOW.md 跟踪', '.trail/NOW.md 仍被 Git 跟踪；它是本地派生缓存，不应提交。运行 `git rm --cached -- .trail/NOW.md`（文件保留），或重装 `node install.mjs --target .`');
   } else {
-    const t = active[0];
+    add('pass', 'NOW.md 跟踪', '.trail/NOW.md 未被 Git 跟踪（本地派生缓存）');
+  }
+  const ignoreMissing = [];
+  try {
+    if (git(root, ['check-ignore', '-q', '.trail/NOW.md'], { allowFailure: true }).status !== 0) ignoreMissing.push('NOW.md');
+    if (git(root, ['check-ignore', '-q', '.trail/.runtime/owners/probe.json'], { allowFailure: true }).status !== 0) ignoreMissing.push('.runtime/');
+  } catch {
+    ignoreMissing.push('NOW.md', '.runtime/');
+  }
+  if (ignoreMissing.length) {
+    add('warn', 'Git 忽略规则', `.trail/.gitignore 未忽略 ${ignoreMissing.join('、')}（旧项目可能未升级或被改过）；把条目加进 .trail/.gitignore，或重装 \`node install.mjs --target .\`（不覆盖你改过的受管文件）`);
+  } else {
+    add('pass', 'Git 忽略规则', '.trail/.gitignore 已忽略 NOW.md 与 .runtime/');
+  }
+  const attrFile = path.join(root, '.trail', '.gitattributes');
+  if (!exists(attrFile)) {
+    add('warn', '合并属性', '缺少 .trail/.gitattributes（journal/*.md merge=union）；重装 `node install.mjs --target .` 或创建该文件并提交');
+  } else if (!/^\s*journal\/\*\.md\s+merge=union\s*$/m.test(readText(attrFile))) {
+    add('warn', '合并属性', '.trail/.gitattributes 缺少 journal/*.md merge=union 规则；重装 `node install.mjs --target .`');
+  } else {
+    let attrTracked = false;
+    try {
+      const r = git(root, ['ls-files', '--', '.trail/.gitattributes'], { allowFailure: true });
+      attrTracked = r.status === 0 && String(r.stdout || '').trim().length > 0;
+    } catch {
+      attrTracked = false;
+    }
+    add('pass', '合并属性', `.trail/.gitattributes 含 journal/*.md merge=union（两边 journal 追加自动合并${attrTracked ? '' : '；尚未提交，合并前先提交'}）`);
+  }
+
+  // active tasks / owner files
+  const locs = listActiveTaskLocations(root);
+  const session = resolveSession();
+  const groups = new Map();
+  for (const loc of locs.all) {
+    const key = loc.workspace.key || loc.root.toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(loc);
+  }
+  const multiGroups = [...groups.values()].filter((g) => g.length > 1);
+  const activeTotal = locs.all.length;
+  const describeLoc = (l) => `${l.task.id} · ${l.task.tier}/${l.task.stage} · 目录 ${l.path} · 归属：${ownerLabel(l.ownerInfo, session)}`;
+  if (activeTotal === 0) add('pass', '活跃任务', '无（可开新任务，或 Quick 小修）');
+  else if (multiGroups.length > 0) {
+    add('warn', '活跃任务', `同一工作区有多个活跃任务（记录矛盾，一个工作区只允许一个）：${multiGroups.map((g) => `${g[0].path}：${g.map((l) => l.task.id).join('、')}`).join('；')}`);
+  } else if (activeTotal === 1 && locs.current.length === 1) {
+    const t = locs.current[0].task;
     const ag = approvalGate(t);
     const es = evidenceStatus(root, t, config);
-    if (t.approvedAt && !ag.ok) add('warn', '活跃任务', `${t.id} · ${ag.errors.join('；')}`);
-    else if (t.approvedAt && es.state === 'stale') add('warn', '活跃任务', `${t.id} · 已批准但证据过期或未绑定：重新 trail verify`);
-    else add('pass', '活跃任务', `${t.id} · ${t.tier}/${t.stage} · ${es.label}`);
+    if (t.approvedAt && !ag.ok) add('warn', '活跃任务', `${describeLoc(locs.current[0])} · ${ag.errors.join('；')}`);
+    else if (t.approvedAt && es.state === 'stale') add('warn', '活跃任务', `${describeLoc(locs.current[0])} · 已批准但证据过期或未绑定：重新 trail verify`);
+    else add('pass', '活跃任务', `${describeLoc(locs.current[0])} · ${es.label}`);
+  } else {
+    add('pass', '活跃任务', `${activeTotal} 个活跃任务分布在 ${groups.size} 个工作区（多工作区各有 1 个是正常并行；主根不代其他工作区判定）：${locs.all.map(describeLoc).join('；')}`);
+  }
+  const ownerProblems = [];
+  for (const ws of locs.workspaces) {
+    let files = [];
+    try {
+      files = fs.readdirSync(ownersDir(ws.root)).filter((f) => f.endsWith('.json'));
+    } catch {
+      files = [];
+    }
+    for (const f of files) {
+      const id = f.slice(0, -5);
+      const info = readOwner(ws.root, id);
+      if (info.state === 'invalid') {
+        ownerProblems.push(`${ws.path}/.trail/.runtime/owners/${f} 损坏或字段非法（归属未知）`);
+        continue;
+      }
+      if (info.state !== 'owned') continue;
+      const activeHere = locs.all.some((l) => l.root === ws.root && l.task.id === id);
+      if (!activeHere) {
+        let archived = false;
+        try {
+          archived = listArchivedTasks(ws.root).some((t) => t.id === id);
+        } catch {
+          archived = false;
+        }
+        ownerProblems.push(`${ws.path}/.trail/.runtime/owners/${f} 指向${archived ? '已归档' : '不存在'}的任务 ${id}（可删除残留文件）`);
+      }
+    }
+  }
+  const ownerCounts = new Map();
+  for (const loc of locs.all) {
+    if (loc.ownerInfo.state !== 'owned') continue;
+    const k = `${loc.ownerInfo.owner.host}:${loc.ownerInfo.owner.session.slice(0, 8)}`;
+    ownerCounts.set(k, (ownerCounts.get(k) || 0) + 1);
+  }
+  for (const [k, c] of ownerCounts) {
+    if (c > 1) ownerProblems.push(`会话 ${k} 同时拥有 ${c} 个活跃任务（一个会话最多一个）`);
+  }
+  if (ownerProblems.length) {
+    add('warn', '会话归属', `发现 ${ownerProblems.length} 个异常：${ownerProblems.slice(0, 4).join('；')}${ownerProblems.length > 4 ? '…' : ''}`);
+  } else {
+    add('pass', '会话归属', `无异常${locs.all.some((l) => l.ownerInfo.state === 'none') ? '；未认领的旧任务会在首次写命令自动登记' : ''}（原始会话 ID 不落盘）`);
+  }
+  const clean = scanCleanup(root);
+  if (clean.ok) {
+    const ready = clean.items.filter((i) => i.cleanable);
+    if (ready.length > 0) {
+      add('pass', '可清理 worktree', `${ready.map((i) => `${i.path}（分支 trail/${i.slug}，已归档、干净、已合入 ${clean.mainBranch}）`).join('；')}；运行 \`node .trail/trail.mjs cleanup --dry-run\` 查看，\`trail cleanup\` 删除`);
+    }
   }
 
   console.log(`Trail doctor · ${VERSION} · ${root}`);

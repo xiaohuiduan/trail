@@ -6,6 +6,8 @@ import { TrailError } from './lib/util.mjs';
 import {
   helpText,
   cmdNew,
+  cmdClaim,
+  cmdCleanup,
   cmdApprove,
   cmdCheckpoint,
   cmdVerify,
@@ -22,6 +24,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const USAGE_HINT = [
   ['new', 'new <slug> --title "..." [--tier standard|deep]'],
+  ['claim', 'claim [id] [--takeover]'],
+  ['cleanup', 'cleanup [--dry-run] [slug...]'],
   ['approve', 'approve [id] [--note "用户原话"]'],
   ['checkpoint', 'checkpoint [id] --next "..." [--stage think|build|check|finish] [--blockers "..."]'],
   ['verify', 'verify [--name 检查名 | --cmd "命令"]'],
@@ -48,6 +52,10 @@ async function main() {
   switch (cmd) {
     case 'new':
       return cmdNew(ROOT, rest);
+    case 'claim':
+      return cmdClaim(ROOT, rest);
+    case 'cleanup':
+      return cmdCleanup(ROOT, rest);
     case 'approve':
       return cmdApprove(ROOT, rest);
     case 'checkpoint':

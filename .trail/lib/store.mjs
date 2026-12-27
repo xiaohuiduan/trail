@@ -22,7 +22,8 @@ import {
   listFiles,
 } from './util.mjs';
 import { DEFAULT_CONFIG, DEFAULT_KNOWLEDGE_PATHS, DEFAULT_REVIEW_CONFIG } from './constants.mjs';
-import { mainWorktreeRoot } from './git.mjs';
+import { mainWorktreeRoot, listWorktrees, isGitRepo } from './git.mjs';
+import { readOwner, ownerStoredLabel } from './session.mjs';
 
 export function trailPaths(root) {
   const base = path.join(root, '.trail');
@@ -112,49 +113,211 @@ export function listActiveTasks(root) {
     const dir = path.join(tasks, ent.name);
     const statePath = path.join(dir, 'state.md');
     if (!exists(statePath)) continue;
-    const t = taskFromState(statePath, dir, true);
+    let t;
+    try {
+      t = taskFromState(statePath, dir, true);
+    } catch {
+      continue; // 读取失败/半截状态跳过，不让整条命令崩溃
+    }
     if (t.status === 'active') out.push(t);
   }
   return out.sort((a, b) => String(a.state.created || '').localeCompare(String(b.state.created || '')));
 }
 
-/**
- * 只读扫描 <root>/.trail/worktrees/* 对应根里的活跃任务。
- * 目录缺失、无状态文件或解析失败都跳过，不把 worktree 任务当作本根任务。
- * 返回 [{ task, root, path }]；path 是相对 <root> 的 worktree 目录（正斜杠）。
- */
-export function listWorktreeActiveTasks(root) {
-  const base = path.join(trailPaths(root).base, 'worktrees');
-  if (!exists(base)) return [];
-  let entries;
+function workspaceKey(p) {
   try {
-    entries = fs.readdirSync(base, { withFileTypes: true });
+    const real = fs.realpathSync(p);
+    return process.platform === 'win32' ? real.toLowerCase() : real;
   } catch {
-    return [];
+    const abs = path.resolve(p);
+    return process.platform === 'win32' ? abs.toLowerCase() : abs;
   }
-  const out = [];
-  for (const ent of entries) {
-    if (!ent.isDirectory()) continue;
-    const wt = path.join(base, ent.name);
-    if (!exists(path.join(wt, '.trail', 'tasks'))) continue;
-    let tasks;
+}
+
+function displayWorkspacePath(mainRoot, abs) {
+  if (workspaceKey(abs) === workspaceKey(mainRoot)) return '.';
+  const relPath = path.relative(mainRoot, abs);
+  if (relPath && relPath !== '..' && !relPath.startsWith(`..${path.sep}`) && !path.isAbsolute(relPath)) {
+    return relPath.split(path.sep).join('/');
+  }
+  // 主工作树之外的 worktree 显示绝对路径（正斜杠，便于跨平台阅读）
+  return abs.split(path.sep).join('/');
+}
+
+/**
+ * 发现所有已注册工作区（主工作树 + linked worktree），只纳入存在可读 `.trail/tasks/` 的；
+ * 当前工作区始终包含。Git 查询不可用时回退扫描主根 `.trail/worktrees/*`。
+ * 返回 [{ root, key, mainRoot, path, isMain, isCurrent, branch, head, locked, prunable, detached, registered }]；
+ * path 为主工作树相对路径（正斜杠），主工作树为 `.`，主工作树之外为绝对路径。稳定排序、去重、上限 limit。
+ */
+export function discoverWorkspaces(root, { limit = 100 } = {}) {
+  const current = path.resolve(root);
+  const currentKey = workspaceKey(current);
+  const entries = [];
+  const seen = new Set();
+  const add = (abs, meta = {}) => {
+    if (!abs || entries.length >= limit) return;
+    const resolved = path.resolve(abs);
+    let stat;
     try {
-      tasks = listActiveTasks(wt);
+      stat = fs.statSync(resolved);
+    } catch {
+      return;
+    }
+    if (!stat.isDirectory()) return;
+    const key = workspaceKey(resolved);
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ root: resolved, key, ...meta });
+  };
+
+  let gitList = null;
+  try {
+    if (isGitRepo(current)) gitList = listWorktrees(current);
+  } catch {
+    gitList = null;
+  }
+
+  let mainRoot = current;
+  let usedGitList = false;
+  if (Array.isArray(gitList) && gitList.length > 0) {
+    const mainEntry = gitList.find((e) => !e.bare) || gitList[0];
+    if (mainEntry && mainEntry.path) mainRoot = path.resolve(mainEntry.path);
+    const mainKey = workspaceKey(mainRoot);
+    const ordered = [mainEntry, ...gitList.filter((e) => e !== mainEntry)];
+    for (const e of ordered) {
+      if (!e || !e.path || e.bare) continue;
+      if (entries.length >= limit) break;
+      const abs = path.resolve(e.path);
+      const isCurrent = workspaceKey(abs) === currentKey;
+      if (!isCurrent) {
+        const tasksDir = path.join(abs, '.trail', 'tasks');
+        try {
+          if (!fs.statSync(tasksDir).isDirectory()) continue;
+          fs.readdirSync(tasksDir);
+        } catch {
+          continue;
+        }
+      }
+      add(abs, {
+        isMain: workspaceKey(abs) === mainKey,
+        isCurrent,
+        branch: e.branch || null,
+        head: e.head || null,
+        locked: Boolean(e.locked),
+        prunable: Boolean(e.prunable),
+        detached: Boolean(e.detached),
+        registered: true,
+      });
+    }
+    usedGitList = true;
+  }
+
+  if (!usedGitList) {
+    let fallbackMain = current;
+    try {
+      const m = mainWorktreeRoot(current);
+      if (m) fallbackMain = m;
+    } catch {
+      /* 使用 current */
+    }
+    mainRoot = fallbackMain;
+    add(current, { isMain: workspaceKey(current) === workspaceKey(fallbackMain), isCurrent: true, registered: false });
+    const base = path.join(fallbackMain, '.trail', 'worktrees');
+    let ents = [];
+    try {
+      ents = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      ents = [];
+    }
+    ents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of ents) {
+      if (entries.length >= limit) break;
+      if (!ent.isDirectory()) continue;
+      const wt = path.join(base, ent.name);
+      try {
+        const tasksDir = path.join(wt, '.trail', 'tasks');
+        if (!fs.statSync(tasksDir).isDirectory()) continue;
+        fs.readdirSync(tasksDir);
+      } catch {
+        continue;
+      }
+      add(wt, {
+        isMain: false,
+        isCurrent: workspaceKey(wt) === currentKey,
+        branch: null,
+        head: null,
+        locked: false,
+        prunable: false,
+        detached: false,
+        registered: false,
+      });
+    }
+  }
+
+  if (!seen.has(currentKey) && entries.length < limit) {
+    entries.push({ root: current, key: currentKey, isMain: workspaceKey(current) === workspaceKey(mainRoot), isCurrent: true, registered: false });
+    seen.add(currentKey);
+  }
+
+  const mainKey = workspaceKey(mainRoot);
+  const out = entries.map((w) => ({
+    ...w,
+    mainRoot,
+    isMain: w.key === mainKey,
+    isCurrent: w.key === currentKey,
+    path: displayWorkspacePath(mainRoot, w.root),
+  }));
+  out.sort((a, b) => {
+    if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+    return a.path.localeCompare(b.path);
+  });
+  return out;
+}
+
+/**
+ * 所有已发现工作区的活跃任务位置（只读，不递归发现）。
+ * 返回 { workspaces, current, others, all }；每项含 { task, root, workspace, path, isCurrent, ownerInfo }。
+ * 其他工作区只认明确 status: active 且有 id 的完整状态，半截/损坏目录跳过。
+ */
+export function listActiveTaskLocations(root) {
+  const workspaces = discoverWorkspaces(root);
+  const all = [];
+  for (const ws of workspaces) {
+    let tasks = [];
+    try {
+      tasks = listActiveTasks(ws.root);
     } catch {
       continue;
     }
-    for (const t of tasks || []) {
-      // 空文件、缺 frontmatter、没有 id 或没有明确 status: active 的半截状态不算活跃任务，避免坏目录拦住主根。
-      if (!t || !t.state || !String(t.state.id || '').trim() || t.state.status !== 'active') continue;
-      out.push({ task: t, root: wt, path: rel(root, wt) });
+    for (const task of tasks) {
+      if (!ws.isCurrent) {
+        if (!task || !task.state || !String(task.state.id || '').trim() || task.state.status !== 'active') continue;
+      }
+      all.push({
+        task,
+        root: ws.root,
+        workspace: ws,
+        path: ws.path,
+        isCurrent: ws.isCurrent,
+        ownerInfo: readOwner(ws.root, task.id),
+      });
     }
   }
-  return out.sort((a, b) => String(a.task.state.created || '').localeCompare(String(b.task.state.created || '')) || a.path.localeCompare(b.path));
+  return {
+    workspaces,
+    current: all.filter((l) => l.isCurrent),
+    others: all.filter((l) => !l.isCurrent),
+    all,
+  };
 }
 
-/** 本根与 worktree 的活跃任务位置（只读，不进入 worktree 内部再递归扫描）。 */
-export function listActiveTaskLocations(root) {
-  return { local: listActiveTasks(root), worktrees: listWorktreeActiveTasks(root) };
+/**
+ * 兼容旧接口：其他工作区的活跃任务位置（[{ task, root, path, ... }]）。
+ * 新代码用 listActiveTaskLocations。
+ */
+export function listWorktreeActiveTasks(root) {
+  return listActiveTaskLocations(root).others;
 }
 
 export function listArchivedTasks(root) {
@@ -208,7 +371,7 @@ export function resolveActiveTask(root, id) {
   }
   if (active.length === 0) fail('没有活跃任务。用 `trail new <slug> --title "..."` 新建，或 Quick 小修直接 `trail close --quick ...`。');
   if (active.length > 1) {
-    fail(`有多个活跃任务：${active.map((x) => x.id).join('、')}。请用 --task <id> 或把 id 作为位置参数指定；v1 建议一次只做一个。`);
+    fail(`当前工作区有多个活跃任务：${active.map((x) => x.id).join('、')}（记录矛盾，一个工作区只允许一个活跃任务）。请先请人确认保留哪个，再用 --task <id> 或位置参数指定。`);
   }
   return active[0];
 }
@@ -249,7 +412,9 @@ export function createTask(root, { slug, title, tier = 'standard', why = '' }) {
   if (!['standard', 'deep'].includes(tier)) fail('任务档位只能是 standard 或 deep；Quick 小修直接改完用 `trail close --quick ...`，不建任务。');
   const active = listActiveTasks(root);
   if (active.length > 0) {
-    fail(`已有活跃任务 ${active[0].id}。v1 一次只允许一个活跃任务；先收尾它（trail close），再开新任务。`);
+    fail(
+      `当前工作区已有活跃任务 ${active[0].id}。一个工作区一次只允许一个活跃任务；先收尾它（trail close），或用 \`trail new <slug> --title "<标题>" --worktree\` 在独立 worktree 开新任务。`,
+    );
   }
   const id = nextTaskId(root, slug);
   const dir = path.join(trailPaths(root).tasks, id);
@@ -303,33 +468,26 @@ export function updateState(root, dir, patch) {
 
 function writeNowAt(root) {
   const p = trailPaths(root);
-  const active = listActiveTasks(root);
-  const worktrees = listWorktreeActiveTasks(root);
+  const locs = listActiveTaskLocations(root);
   const last = latestArchivedTask(root);
   const lines = [];
   lines.push('# Trail NOW');
   lines.push('');
-  lines.push('> 由 `node .trail/trail.mjs` 自动生成；不要手改。');
+  lines.push('> 由 `node .trail/trail.mjs` 自动生成；不要手改。这是本机派生缓存，不提交。');
   lines.push('');
   lines.push('## 活跃任务');
-  if (active.length === 0) {
+  if (locs.all.length === 0) {
     lines.push('- 无。');
   } else {
-    for (const t of active) {
-      lines.push(`- ${t.id} · ${t.title}（${t.tier} · ${t.stage}）`);
+    for (const w of locs.all) {
+      const t = w.task;
+      lines.push(`- ${t.id} · ${t.title}（${t.tier} · ${t.stage}）· 目录 \`${w.path}\` · 归属：${ownerStoredLabel(w.ownerInfo)}`);
       lines.push(`  - 下一步：${t.next || '—'}`);
       lines.push(`  - 阻塞：${t.blockers || '无'}`);
-      lines.push(`  - 入口：\`.trail/tasks/${t.id}/state.md\``);
-    }
-  }
-  if (worktrees.length > 0) {
-    lines.push('');
-    lines.push('## worktree 活跃任务');
-    for (const w of worktrees) {
-      const t = w.task;
-      lines.push(`- ${t.id} · ${t.title}（${t.tier} · ${t.stage}） · 目录 \`${w.path}/\``);
-      lines.push(`  - 下一步：${t.next || '—'}`);
-      lines.push(`  - 请切换到该目录（\`cd "${w.root}"\`）再运行 \`node .trail/trail.mjs next\` / \`resume\`；主根不代它推进。`);
+      lines.push(`  - 入口：\`${w.path === '.' ? '' : `${w.path}/`}.trail/tasks/${t.id}/state.md\``);
+      if (w.path !== '.') {
+        lines.push(`  - 请切换到该目录（\`cd "${w.root}"\`）再运行 \`node .trail/trail.mjs next\` / \`resume\`；主根不代它推进。`);
+      }
     }
   }
   lines.push('');
@@ -342,6 +500,7 @@ function writeNowAt(root) {
   lines.push('');
   lines.push('## 下一步');
   lines.push('- 运行 `node .trail/trail.mjs resume` 查看续接卡；新任务用 `trail-think`（或 `trail new`）。');
+  lines.push('- 同一工作区已有活跃任务或要并行：`trail new <slug> --title "<标题>" --worktree`（由 Trail 调用 Git 创建独立 worktree 和分支，不依赖宿主工具）；新会话继续旧任务用 `trail claim <id>`。');
   lines.push('');
   writeTextAtomic(p.now, lines.join('\n'));
 }
@@ -349,7 +508,7 @@ function writeNowAt(root) {
 export function writeNow(root) {
   writeNowAt(root);
   const main = mainWorktreeRoot(root);
-  if (main && path.resolve(main) !== path.resolve(root)) writeNowAt(main);
+  if (main && workspaceKey(main) !== workspaceKey(root)) writeNowAt(main);
 }
 
 // ---------------------------------------------------------------------------

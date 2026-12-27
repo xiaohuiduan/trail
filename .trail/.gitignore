@@ -1,3 +1,5 @@
 .backups/
 .tmp/
 worktrees/
+NOW.md
+.runtime/

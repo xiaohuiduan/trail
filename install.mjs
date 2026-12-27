@@ -81,6 +81,8 @@ function usage() {
 
 装什么：
   .trail/{trail.mjs,zcode-hook.mjs,lib/**,templates/**}    CLI 与模板
+  .trail/.gitattributes                                   journal/*.md merge=union（合并时两边追加自动保留）
+  .trail/.gitignore                                       worktrees/NOW.md/.runtime 等本地路径不提交（NOW.md 从索引移出，文件保留）
   .agents/skills/trail-*/SKILL.md（+ references）          两宿主共享的 10 个技能
   .zcode/commands/trail-*.md                               ZCode 薄命令入口
   .zcode/agents/trail-*.md                                 ZCode 子代理定义（builder / checker / reviewer）
@@ -108,6 +110,7 @@ function collectManaged() {
     ? path.join(KIT, '.trail', '.gitignore')
     : path.join(KIT, '.trail', 'templates', 'trail.gitignore');
   if (exists(dotGitignore)) out.push({ src: dotGitignore, rel: '.trail/.gitignore' });
+  add(path.join(KIT, '.trail', '.gitattributes'));
   for (const f of listFiles(path.join(KIT, '.trail', 'lib'), { filter: (p) => p.endsWith('.mjs') })) add(f);
   for (const f of listFiles(path.join(KIT, '.trail', 'templates'), { filter: (p) => !p.endsWith('.DS_Store') })) add(f);
   for (const name of SKILLS) {
@@ -571,6 +574,22 @@ function doInstall(target, flags) {
     nowAction = exists(path.join(target, '.trail', 'NOW.md')) ? 'update?' : 'create';
   }
 
+  // NOW.md 是本地派生缓存，不再由 Git 跟踪：升级时若仍在索引中则移出（保留文件、不改写历史）。
+  let nowTrackedNote = '';
+  {
+    const ls = git(target, ['ls-files', '--', '.trail/NOW.md'], { allowFailure: true });
+    const tracked = ls.status === 0 && String(ls.stdout || '').trim().length > 0;
+    if (tracked) {
+      if (dry) {
+        nowTrackedNote = '已在 Git 索引中：正式安装会执行 git rm --cached -- .trail/NOW.md（文件保留）';
+      } else {
+        const rm = git(target, ['rm', '--cached', '-q', '--', '.trail/NOW.md'], { allowFailure: true });
+        if (rm.status === 0) nowTrackedNote = '已从 Git 索引移除（文件保留；NOW.md 改为本地派生、不再跟踪）';
+        else nowTrackedNote = `仍被 Git 跟踪但移出索引失败：${String(rm.stderr || rm.stdout).trim().split(/\r?\n/)[0] || '未知原因'}；请手动 git rm --cached -- .trail/NOW.md`;
+      }
+    }
+  }
+
   // AGENTS.md
   const snippet = readText(path.join(KIT, '.trail', 'templates', 'AGENTS.snippet.md'));
   const agentsFile = path.join(target, 'AGENTS.md');
@@ -643,6 +662,7 @@ function doInstall(target, flags) {
   console.log('  用户文件：');
   for (const u of userFiles) console.log(`    - ${u.rel}：${u.action === 'create' ? '创建' : '保留（已存在，不覆盖）'}${u.note ? `（${u.note}）` : ''}`);
   console.log(`  NOW.md：${nowAction === 'create' ? '创建' : nowAction === 'update' || nowAction === 'update?' ? '更新' : '无变化'}`);
+  if (nowTrackedNote) console.log(`  NOW.md 迁移：${nowTrackedNote}`);
   console.log(`  AGENTS.md：${agentsAction === 'create' ? '创建并写入 Trail 路由块' : agentsAction === 'append' ? '追加 Trail 路由块（保留原有内容）' : agentsAction === 'update' ? '更新 Trail 路由块（保留块外内容）' : 'Trail 路由块无变化'}`);
   console.log(`  ZCode hooks：${hooksStatus}${hooksNote ? ` — ${hooksNote}` : ''}`);
   if (conflicts > 0) {

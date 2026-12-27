@@ -5,7 +5,7 @@ description: "有活跃 Trail 任务、实现完成时用：trail verify 取新�
 
 # Trail Check：证据先于结论（worker 入口）
 
-主代理有子代理时按 `trail-continue` 派发，不自己执行；无子代理时主代理以同样角色执行；worker 不再派生。check 只读源码与测试，不改源码/测试/配置、不修代码，只写 `check.md`（`trail verify` 另写 `evidence.md`、`logs/`）。失败写进报告返回主 agent，由 build 修复后重检；评审门见第 4 节。
+主代理有子代理时按 `trail-continue` 派发，不自己执行；无子代理时主代理以同样角色执行；worker 不再派生。check 只读源码与测试，不改源码/测试/配置、不修代码，只写 `check.md`。失败写进报告返回主 agent，由 build 修复后重检；评审门见第 4 节。
 
 ## 1. 收口验证
 

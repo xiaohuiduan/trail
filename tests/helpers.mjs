@@ -7,7 +7,17 @@ import { computeFingerprints } from '../.trail/lib/git.mjs';
 import { readConfig, readEvidenceLog, scopeFingerprint } from '../.trail/lib/store.mjs';
 
 export const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ENV = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' };
+const SESSION_ENV_KEYS = new Set([
+  'TRAIL_SESSION_ID',
+  'DSH_SESSION_ID',
+  'ZCODE_SESSION_ID',
+  'CLAUDE_CODE_SESSION_ID',
+  'CLAUDE_SESSION_ID',
+]);
+// 宿主可能自带 DSH_SESSION_ID 等变量：测试默认全部剥离，需要会话归属时显式注入。
+const ENV = Object.fromEntries(
+  Object.entries({ ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' }).filter(([key]) => !SESSION_ENV_KEYS.has(key)),
+);
 
 export function cleanEnv(extra = {}) {
   return { ...ENV, ...extra };

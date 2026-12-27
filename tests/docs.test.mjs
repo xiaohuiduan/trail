@@ -23,10 +23,10 @@ const read = (...parts) => fs.readFileSync(path.join(KIT, ...parts), 'utf8');
 // 以 LF 规范化后的字节计；Windows autocrlf checkout 不应让文档预算测试变红。
 const bytesOf = (text) => Buffer.byteLength(text.replace(/\r\n/g, '\n'));
 // B6：预算 = 十份技能加 reviewer 参考的实测字节 + 不超过 150 字节余量，且低于 25,400。
-const SKILL_DOCS_BUDGET = 25380;
+const SKILL_DOCS_BUDGET = 25399;
 // AC-5：有子代理时主 agent 只读 think + continue + finish；旧六技能路径为 9,422 字符。
 const MAIN_PATH_BUDGET = 6500;
-const AGENTS_SNIPPET_BUDGET = 2460;
+const AGENTS_SNIPPET_BUDGET = 3050;
 
 test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律', () => {
   let total = 0;
@@ -88,6 +88,10 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(snippet, /`trail-resume` 只复述，不自动推进/);
   assert.match(snippet, /不自动批准、新建任务或提交/);
   assert.match(snippet, /收尾提交须用户当轮明确同意，「继续」不算/);
+  assert.match(snippet, /并行与归属/);
+  assert.match(snippet, /一个工作区一次只允许一个活跃任务/);
+  assert.match(snippet, /--worktree`（目录\/分支由 Trail 自己调 Git 创建，不依赖宿主工具的 worktree 能力；收尾合并后主工作树 `trail cleanup` 清理）/);
+  assert.match(snippet, /`trail claim <id> --takeover`/);
 
   // B1：trail-continue 是主 agent 唯一的编排入口，带派发表、停点、返工、无子代理降级与 A5 恢复。
   const continueSkill = skillText['trail-continue'];
@@ -148,7 +152,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(continueSkill, /「继续」不等于批准/);
   assert.match(continueSkill, /`\/trail-continue`、「继续」不等于授权提交/);
   assert.match(continueSkill, /不自动批准 brief、不自动新建任务、不自动提交/);
-  assert.match(continueSkill, /主根指向 worktree 时切到该目录，不代它推进/);
+  assert.match(continueSkill, /任务在别的 worktree 或由其他会话持有时，按提示切目录、`claim --takeover` 或 `--worktree`（Trail 自建，不依赖宿主工具），不代它推进/);
   // continue 不复制 check/review 的详细判定条件。
   assert.doesNotMatch(continueSkill, /Verdict|changes-required|未关闭 Blocker|AC 覆盖|openBlocking/);
   const continueCommand = read('.zcode', 'commands', 'trail-continue.md');
@@ -216,6 +220,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(think, /`--worktree` 是显式高级选项/);
   assert.match(think, /从 HEAD 建独立工作树/);
   assert.match(think, /之后在该目录工作，不自动合并或清理/);
+  assert.match(think, /工作区已有活跃任务或要并行时用 `--worktree`（Trail 自己调 Git 建目录\/分支，不依赖宿主工具；合并后主工作树 `cleanup`）/);
   assert.match(think, /`config\.checks` 为空时 `new` 会警告/);
   assert.match(think, /先配置检查命令或临时 `trail verify --cmd "\.\.\."`/);
   // B7：think 也不无条件先跑 resume。
@@ -235,6 +240,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(resume, /只读运行|只读、只复述/);
   assert.match(resume, /不加载阶段技能/);
   assert.match(resume, /把 `state\.next` 只当人读备注/);
+  assert.match(resume, /其他活跃任务只列清单位置/);
   assert.doesNotMatch(resume, /继续|接着做|推进下一步/, 'trail-resume 正文不再承接续接触发');
   assert.doesNotMatch(resume, /trail-(?:build|check|finish|review|continue)/, 'trail-resume 正文不再分派阶段技能');
   assert.doesNotMatch(resume, /按状态走|派 build 子代理|派 check 子代理|确认后按状态/);
@@ -324,6 +330,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(finishSkill, /--force --reason/);
   assert.match(finishSkill, /不证明身份/);
   assert.match(finishSkill, /字段名可加粗/);
+  assert.match(finishSkill, /worktree 收尾后合并分支，再在主工作树 `trail cleanup`（`--dry-run` 先看）清理已归档且已合入的 Trail worktree/);
 
   const readme = read('README.md');
   assert.match(readme, /status: superseded/);
@@ -377,10 +384,18 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(readme, /journal-entry 的字段名允许用 `\*\*加粗\*\*`/);
   assert.match(readme, /`trail new` 创建成功后会再警告一次空的 `checks`/);
   assert.match(readme, /`--worktree` 是显式高级选项/);
-  assert.match(readme, /主根运行 `next` \/ `resume`、ZCode 钩子与 `NOW\.md` 会发现 `\.trail\/worktrees\/\*` 里的活跃任务/);
-  assert.match(readme, /此时主根 `new` 被拒绝/);
-  assert.match(readme, /主根发现 worktree 活跃任务时只给切换指针、不展示上次任务/);
-  assert.match(readme, /主根没有本地活跃任务但 worktree 有活跃任务时返回 `blocked`/);
+  assert.match(readme, /主根运行 `next` \/ `resume`、ZCode 钩子与 `NOW\.md` 会发现所有已注册工作区（主工作树、`\.trail\/worktrees\/\*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录/);
+  assert.match(readme, /同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令/);
+  assert.match(readme, /本会话任务在别的 worktree 时给切换指针/);
+  assert.match(readme, /不把别的会话任务当作本会话当前任务/);
+  assert.match(readme, /无本会话任务且当前工作区空闲时 `next` 返回 `idle` 并说明其他活跃任务/);
+  assert.match(readme, /`TRAIL_SESSION_ID`（显式覆盖）> `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`/);
+  assert.match(readme, /\*\*由 Trail 自己调用 Git\*\* 从 HEAD 在 `\.trail\/worktrees\/<slug>` 创建独立 worktree 与 `trail\/<slug>` 分支，不依赖当前 agent 工具内置的 worktree 能力/);
+  assert.match(readme, /`trail claim <id> --takeover`/);
+  assert.match(readme, /`\.trail\/\.gitattributes` 让 `journal\/\*\.md` 走 `merge=union`/);
+  assert.match(readme, /`trail cleanup`（`--dry-run` 只列出）安全清理 Trail 自建 worktree/);
+  assert.match(readme, /不提供强制删除/);
+  assert.match(readme, /没有文件锁或操作系统级互斥/);
 
   const agentsDoc = read('AGENTS.md');
   assert.match(agentsDoc, /10 个共享技能（think \/ build \/ check \/ finish \/ continue \/ resume \/ recall \/ review \/ debug \/ gotchas）/);
@@ -421,8 +436,11 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(help, /approve \[id\] --note "用户原话"/);
   assert.match(help, /--note 必填且去空白后非空/);
   assert.match(help, /config\.checks 为空时警告但不阻止/);
-  assert.match(help, /主根会只读扫描 \.trail\/worktrees\/\* 的活跃任务/);
-  assert.match(help, /本地没有而 worktree 有、或多处同时有活跃任务时返回 blocked 并列出任务与目录/);
+  assert.match(help, /发现所有已注册 worktree（git worktree list；不可用时回退 \.trail\/worktrees\/\*）/);
+  assert.match(help, /本会话任务在别的 worktree 时给切换指针（blocked）；本工作区任务由其他会话持有或归属未知时返回 blocked 并给出 claim --takeover 或 --worktree 的具体提示（目录\/分支由 Trail 调用 Git 创建，不依赖宿主工具）/);
+  assert.match(help, /claim \[id\] \[--takeover\]/);
+  assert.match(help, /cleanup \[--dry-run\] \[slug\.\.\.\]/);
+  assert.match(help, /先 git worktree remove（不带 --force）再 git branch -d trail\/<slug>/);
   assert.match(help, /--hook 为紧凑版（无活跃任务时只给短空闲摘要）/);
 
   // 绑定契约：批准/检查/评审对应当前范围、代码与最新通过证据 Run；读命令不签章；只证明状态关联。
