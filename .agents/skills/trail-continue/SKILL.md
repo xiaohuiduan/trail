@@ -26,7 +26,7 @@ description: "用户说继续、接着做、推进下一步，或用 /trail-cont
 
 无子代理能力时，主 agent 加载并执行对应阶段技能，阶段边界不变：check 不改源码、只写 `check.md`；review 只读、只写 `review.md`，降级审查须注明「主 agent 降级审查（非独立）」，不得伪称独立。
 
-失败由 `next` 判定：未通过就按 `next` 回 build，修复后重验、重检；评审过的由主 agent 重新 `trail review --prepare` 后 scoped 复审换回执。变化后旧证据、check 回执与评审目标失效，按 `next` 重验、重检或重出包。批准范围变化或旧任务缺 `approved_scope`：`next` 回 `wait-approval`，用户确认后 `trail approve --note "<原话>"` 重批，旧检查与评审不沿用。
+失败由 `next` 判定：未通过就按 `next` 回 build，修复后重验、重检；评审过的由主 agent 重新 `trail review --prepare` 后 scoped 复审换回执。变化后旧证据、check 回执与评审目标失效。批准范围变化或旧任务缺 `approved_scope`：`next` 回 `wait-approval`，用户确认后 `trail approve --note "<原话>"` 重批，旧检查与评审不沿用。
 
 ## 漏 checkpoint 的恢复
 
