@@ -5,6 +5,7 @@
  *   node install.mjs --target <项目> [--host <id>]... [--dry-run] [--force] [--with-zcode-hooks] [--no-zcode-hooks] [--no-hooks]
  *   node install.mjs --target <项目> --check
  *   node install.mjs --target <项目> --uninstall [--force]
+ *   node install.mjs --update --target <项目> [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
  *
  * 设计：
  * - 复制，不依赖 symlink；全部写受管文件与明确的受管块。
@@ -84,6 +85,7 @@ function usage() {
   trail init [dsh|zcode] [--dsh|--zcode] [选项]
   trail --init --host claude --host codex
   node install.mjs --target <项目目录> [选项]
+  node install.mjs --update --target <项目目录> [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
 
 选项：
   --init                  初始化入口（等价于全局 trail init）；支持 Trellis 检测/导入/备份
@@ -105,6 +107,13 @@ function usage() {
   --no-zcode-hooks        只跳过 ZCode hooks（其它宿主仍安装；--no-hooks 会跳过全部）
   --uninstall             卸载受管文件、AGENTS 块、ZCode 与其它宿主的 Trail hook 条目、插件/扩展注册与
                           Trail 添加的 OpenCode package type；保留用户设置、任务记录与 .trail/ 数据
+  --update                由全局 trail update 调用：用本 CLI 自带模板刷新已安装项目的受管文件（缺失补装、
+                          未改过自动升级、改过的按冲突策略处理；只为安装时真实生成的 hook 资产做升级，不补装安装时跳过的扩展/插件；不装/卸宿主、不改 hook 注册、不动用户文件）
+                          --dry-run 只打印计划、不写文件也不询问（计划成功退出码 0；参数错误退出 2）；无冲突标志且非交互时跳过冲突并退出 1
+  --allow-downgrade       配合 --update：项目清单 kitVersion 高于调用方 CLI 时仍按调用方模板刷新并记录调用方版本
+  --skip-all              配合 --update：跳过全部冲突文件（保留原文件与清单哈希；退出 1）
+  --create-new            配合 --update：为冲突文件写 <文件>.new 副本（保留原文件与清单哈希；退出 1）
+                          --force / --skip-all / --create-new 互斥；同时传入多个退出 2
   --restore-trellis <dir> 恢复命令由全局 trail restore-trellis [备份目录] 提供
   --help, --version
 
@@ -760,6 +769,450 @@ async function runInit(flags, positionals) {
   return installStatus;
 }
 
+function parseSemver(value) {
+  if (typeof value !== 'string') return null;
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(value.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+/** 比较两个纯 x.y.z 版本；任一方无法解析返回 null。a>b 返回 1，相等 0，a<b 返回 -1。 */
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+/**
+ * 冲突决策循环（可注入 IO，便于单测）。rel 顺序即冲突列表顺序。
+ * 返回 Map<rel, 'overwrite' | 'skip' | 'create-new'>。
+ * ask(prompt) 返回字符串；返回 null/undefined 视为 EOF（按跳过处理，剩余全部跳过）。
+ * 选「应用到剩余全部」(a) 后再问一次 y/s/n，并把该选择应用到当前及剩余全部。
+ */
+export async function resolveConflictsInteractive(conflictRels, { ask, log } = {}) {
+  const rels = [...conflictRels];
+  const decisions = new Map();
+  let cli = null;
+  const write = typeof log === 'function' ? log : (line) => console.log(line);
+  if (typeof ask !== 'function') {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    let closed = false;
+    let resolveClosed;
+    const closedPromise = new Promise((resolve) => {
+      resolveClosed = resolve;
+    });
+    rl.once('close', () => {
+      closed = true;
+      resolveClosed({ closed: true });
+    });
+    cli = rl;
+    ask = async (prompt) => {
+      if (closed) return null;
+      const question = rl.question(prompt).then(
+        (value) => ({ value }),
+        () => ({ closed: true }),
+      );
+      const res = await Promise.race([question, closedPromise]);
+      return res.closed ? null : res.value;
+    };
+  }
+  const markRestSkipped = (fromIndex) => {
+    for (let i = fromIndex; i < rels.length; i += 1) decisions.set(rels[i], 'skip');
+  };
+  try {
+    for (let i = 0; i < rels.length; i += 1) {
+      const rel = rels[i];
+      write(`冲突文件：${rel}`);
+      let choice = null;
+      for (;;) {
+        let ans;
+        try {
+          ans = await ask('  [y]覆盖 / [s]跳过 / [n]写 .new / [a]应用到剩余全部 > ');
+        } catch {
+          ans = null;
+        }
+        if (ans === null || ans === undefined) {
+          write('  输入结束（EOF）：剩余冲突按跳过处理。');
+          markRestSkipped(i);
+          return decisions;
+        }
+        const key = String(ans).trim().toLowerCase();
+        if (key === 'y' || key === 'yes') {
+          choice = 'overwrite';
+          break;
+        }
+        if (key === 's' || key === 'skip') {
+          choice = 'skip';
+          break;
+        }
+        if (key === 'n' || key === 'new') {
+          choice = 'create-new';
+          break;
+        }
+        if (key === 'a' || key === 'all') {
+          let applyKey = null;
+          for (;;) {
+            let applyAns;
+            try {
+              applyAns = await ask('  应用到剩余全部：选 [y]覆盖 / [s]跳过 / [n]写 .new > ');
+            } catch {
+              applyAns = null;
+            }
+            if (applyAns === null || applyAns === undefined) {
+              write('  输入结束（EOF）：剩余冲突按跳过处理。');
+              markRestSkipped(i);
+              return decisions;
+            }
+            const k2 = String(applyAns).trim().toLowerCase();
+            if (k2 === 'y' || k2 === 'yes') {
+              applyKey = 'overwrite';
+              break;
+            }
+            if (k2 === 's' || k2 === 'skip') {
+              applyKey = 'skip';
+              break;
+            }
+            if (k2 === 'n' || k2 === 'new') {
+              applyKey = 'create-new';
+              break;
+            }
+            write('  无法识别，请输入 y、s 或 n。');
+          }
+          for (let j = i; j < rels.length; j += 1) decisions.set(rels[j], applyKey);
+          const label = applyKey === 'overwrite' ? '覆盖' : applyKey === 'skip' ? '跳过' : '写 .new';
+          write(`  已将「${label}」应用到剩余 ${rels.length - i} 个冲突。`);
+          return decisions;
+        }
+        write('  无法识别，请输入 y、s、n 或 a。');
+      }
+      decisions.set(rel, choice);
+    }
+  } finally {
+    if (cli) {
+      try {
+        cli.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return decisions;
+}
+
+function copyManagedAtomic(src, dest) {
+  ensureDir(path.dirname(dest));
+  const tmp = `${dest}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.copyFileSync(src, tmp);
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
+/**
+ * trail update 的实现（由全局 trail update 经 `install.mjs --update --target <root>` 调用）。
+ * 只处理 collectManaged 的受管文件：缺失补装、未改过自动升级、改过的按冲突策略；不动用户文件、
+ * 任务记录、宿主集合与 hook 注册。覆盖/自动升级前备份到 .trail/.backups/；失败不推进清单。
+ */
+export async function doUpdate(target, flags, io = {}) {
+  const log = typeof io.log === 'function' ? io.log : (line) => console.log(line);
+  const logError = typeof io.error === 'function' ? io.error : (line) => console.error(line);
+  const interactiveTty =
+    io.isTTY === undefined
+      ? typeof io.ask === 'function'
+        ? true
+        : Boolean(process.stdin.isTTY && process.stdout.isTTY)
+      : Boolean(io.isTTY);
+  const dry = Boolean(flags['dry-run']);
+  const force = Boolean(flags.force);
+  const skipAll = Boolean(flags['skip-all']);
+  const createNew = Boolean(flags['create-new']);
+  const allowDowngrade = Boolean(flags['allow-downgrade']);
+  const chosen = ['force', 'skip-all', 'create-new'].filter((key) => flags[key]);
+  if (chosen.length > 1) fail(`--force、--skip-all、--create-new 不能同时用（收到 ${chosen.join('、')}）；请只选一个冲突策略。`, 2);
+  const manifestFile = path.join(target, '.trail', '.install-manifest.json');
+  if (!exists(manifestFile)) {
+    fail(`目标项目没有安装记录（.trail/.install-manifest.json）；无法更新。先运行 trail init 安装，或修复安装清单后重试（未写任何文件）。`);
+  }
+  const m = readJsonSafe(manifestFile);
+  if (!m || typeof m !== 'object' || Array.isArray(m) || !m.files || typeof m.files !== 'object' || Array.isArray(m.files)) {
+    fail(`安装记录损坏，无法解析或 files 字段损坏；无法更新（未写任何文件）。先修复 .trail/.install-manifest.json 或重新 trail init。`);
+  }
+  const cliVersion = kitVersion();
+  const legacyHosts = !Array.isArray(m.hosts);
+  let installedHosts;
+  try {
+    installedHosts = legacyHosts ? ['dsh', 'zcode'] : normalizeHostList(m.hosts);
+  } catch (err) {
+    fail(`安装清单的 hosts 字段无法使用（${err && err.message ? err.message : err}）；无法更新（未写任何文件）。请修复安装清单后重试。`);
+  }
+  let managed;
+  let skippedHookHosts = [];
+  try {
+    // 自动 hook 资产（扩展/插件）只升级安装时确实生成的受管文件：
+    // 清单没有该 hookFiles 记录（--no-hooks、安装时被跳过或与用户文件冲突）时，不补装也不改动。
+    for (const id of installedHosts) {
+      const host = getHost(id);
+      if (!host || !ASSET_KINDS.has(host.hook.kind) || !host.hook.file) continue;
+      const recordedInHookFiles = Array.isArray(m.hookFiles) && m.hookFiles.includes(host.hook.file);
+      const legacyRecorded =
+        !Array.isArray(m.hookFiles) && typeof m.files[host.hook.file] === 'string' && m.files[host.hook.file] !== '';
+      if (!recordedInHookFiles && !legacyRecorded) skippedHookHosts.push(id);
+    }
+    managed = collectManaged(installedHosts, { skipHookFiles: skippedHookHosts });
+  } catch (err) {
+    fail(`无法生成受管文件清单（${err && err.message ? err.message : err}）；无法更新（未写任何文件）。`);
+  }
+  const skippedHookRels = new Set(
+    skippedHookHosts.map((id) => getHost(id)?.hook?.file).filter((relPath) => typeof relPath === 'string'),
+  );
+  const managedRels = new Set(managed.map((f) => f.rel));
+  const stale = Object.keys(m.files).filter((relPath) => !managedRels.has(relPath) && !skippedHookRels.has(relPath)).sort();
+
+  // 版本检查：只识别 x.y.z；缺失/无法解析按未知处理，不阻止更新也不误判降级。
+  const rawKitVersion = m.kitVersion;
+  const projectParsed = parseSemver(rawKitVersion);
+  const cliParsed = parseSemver(cliVersion);
+  let versionNote = '';
+  let downgradeRefused = false;
+  let downgradePreview = false;
+  if (rawKitVersion === undefined || rawKitVersion === null || rawKitVersion === '') {
+    versionNote = `  版本：项目清单缺少 kitVersion（未知）→ 调用方 ${cliVersion}；按调用方模板继续并记录版本。`;
+  } else if (!projectParsed || !cliParsed) {
+    versionNote = `  版本：项目 ${rawKitVersion} 无法解析（只识别 x.y.z）→ 调用方 ${cliVersion}；无法判断新旧，按调用方模板继续，不按降级处理。`;
+  } else {
+    const cmp = compareSemver(cliVersion, rawKitVersion);
+    if (cmp < 0) {
+      if (allowDowngrade) {
+        versionNote = `  版本：项目 ${rawKitVersion} 比调用方 CLI ${cliVersion} 更新；已显式 --allow-downgrade，按调用方模板刷新并记录 ${cliVersion}。`;
+      } else if (dry) {
+        downgradePreview = true;
+        versionNote = `  版本：项目 ${rawKitVersion} 比调用方 CLI ${cliVersion} 更新；正式运行会拒绝降级（先运行 trail upgrade，或确认要降级时加 --allow-downgrade）。`;
+      } else {
+        downgradeRefused = true;
+      }
+    } else if (cmp === 0) {
+      versionNote = `  版本：${cliVersion}（与清单相同）`;
+    } else {
+      versionNote = `  版本：项目 ${rawKitVersion} → 调用方 ${cliVersion}`;
+    }
+  }
+  if (downgradeRefused) {
+    logError(`✗ 项目由更新的 Trail 安装（清单 kitVersion ${rawKitVersion}，调用方 CLI ${cliVersion}）；拒绝降级，未写任何文件。`);
+    logError('  下一步：先运行 trail upgrade 升级全局 CLI；或确认要用当前 CLI 模板降级时加 --allow-downgrade。');
+    return 1;
+  }
+
+  // 分桶：self / same / missing / upgrade / conflict。
+  const self = [];
+  const same = [];
+  const missing = [];
+  const upgrade = [];
+  const conflict = [];
+  const hashRepair = [];
+  const srcHashByRel = new Map();
+  for (const f of managed) {
+    const dest = path.join(target, ...f.rel.split('/'));
+    const srcHash = sha256FileCanonical(f.src);
+    srcHashByRel.set(f.rel, srcHash);
+    if (path.resolve(f.src).toLowerCase() === path.resolve(dest).toLowerCase()) {
+      self.push(f);
+      continue;
+    }
+    if (!exists(dest)) {
+      missing.push(f);
+      continue;
+    }
+    if (sha256FileCanonical(dest) === srcHash) {
+      same.push(f);
+      // 上次写入后清单未成功落盘、或用户已手写对齐模板：磁盘内容等于模板，
+      // 仅清单哈希还是旧值。重试时自动修复哈希，避免 --check 永久报「与清单不一致」。
+      if (m.files[f.rel] !== srcHash) hashRepair.push(f);
+      continue;
+    }
+    const prevHash = m.files[f.rel];
+    if (typeof prevHash === 'string' && prevHash && matchesManagedHash(dest, prevHash)) {
+      upgrade.push(f);
+    } else {
+      conflict.push(f);
+    }
+  }
+
+  const strategyLabel = force
+    ? '--force 覆盖全部冲突（覆盖前备份）'
+    : skipAll
+      ? '--skip-all 跳过全部冲突'
+      : createNew
+        ? '--create-new 为冲突写 .new 副本'
+        : dry
+          ? '未指定（dry-run 只预览；正式运行可用 --force / --skip-all / --create-new，或在交互终端逐个询问）'
+          : interactiveTty
+            ? '交互模式逐个询问（y 覆盖 / s 跳过 / n 写 .new / a 应用到剩余全部）'
+            : '非交互且未指定冲突标志：跳过全部冲突';
+
+  log(`Trail update · 调用方 CLI ${cliVersion} → ${target}${dry ? '（dry-run，不写文件）' : ''}`);
+  log(`  宿主：${legacyHosts ? '旧清单没有 hosts 字段，按 dsh、zcode 兼容处理（不改变宿主集合）' : installedHosts.join('、')}`);
+  log(versionNote);
+  log(
+    `  受管文件：${managed.length} 个 · 补装 ${missing.length} · 升级 ${upgrade.length} · 相同 ${same.length}${self.length ? ` · 自身 ${self.length}` : ''} · 冲突 ${conflict.length}`,
+  );
+  for (const f of missing) log(`  [补装] ${f.rel}`);
+  for (const f of upgrade) log(`  [升级] ${f.rel}`);
+  for (const f of conflict) log(`  [冲突] ${f.rel}`);
+  if (hashRepair.length) log(`  [修复清单哈希] ${hashRepair.length} 个文件内容已等于模板、清单哈希待更新`);
+  if (stale.length) {
+    log(`  · 不再受管的旧文件 ${stale.length} 个（本次不删除、不改动）：`);
+    for (const relPath of stale) log(`    - ${relPath}`);
+  }
+  log(`  冲突策略：${strategyLabel}`);
+
+  if (dry) {
+    log('  未写任何文件；未推进版本。');
+    log(
+      downgradePreview
+        ? '  下一步：先运行 trail upgrade 升级全局 CLI；或确认要降级时用 trail update --allow-downgrade。'
+        : conflict.length
+          ? '  下一步：确认后用 trail update --force 覆盖 / --skip-all 跳过 / --create-new 写 .new，或在交互终端直接运行 trail update 逐个选择。'
+          : '  下一步：去掉 --dry-run 运行 trail update 执行上面的计划。',
+    );
+    return 0;
+  }
+
+  // 确定每个冲突的处理方式。
+  const decisions = new Map();
+  if (conflict.length) {
+    const conflictRels = conflict.map((f) => f.rel);
+    if (force) {
+      for (const relPath of conflictRels) decisions.set(relPath, 'overwrite');
+    } else if (skipAll) {
+      for (const relPath of conflictRels) decisions.set(relPath, 'skip');
+    } else if (createNew) {
+      for (const relPath of conflictRels) decisions.set(relPath, 'create-new');
+    } else if (interactiveTty) {
+      log('');
+      const resolved = await resolveConflictsInteractive(conflictRels, { ask: io.ask, log });
+      for (const relPath of conflictRels) decisions.set(relPath, resolved.get(relPath) || 'skip');
+    } else {
+      log('');
+      log(`! 当前是非交互环境（stdin 或 stdout 不是终端），${conflict.length} 个冲突文件已跳过、未修改；没有阻塞等待输入：`);
+      for (const relPath of conflictRels) log(`    - ${relPath}`);
+      log('  下一步：确认后用 --force 覆盖 / --skip-all 跳过 / --create-new 写 .new；交互终端可直接逐个选择。');
+      for (const relPath of conflictRels) decisions.set(relPath, 'skip');
+    }
+  }
+
+  // 落盘：先写文件，全部成功后再写清单；任何写入失败不推进清单。
+  const files = { ...m.files };
+  let writtenMissing = 0;
+  let writtenUpgrade = 0;
+  let writtenOverwrite = 0;
+  const existingNew = [];
+  let unresolved = 0;
+  const writeOrFail = (src, dest, relPath, backup) => {
+    if (backup && exists(dest)) {
+      try {
+        backupFile(target, dest, 'update');
+      } catch (err) {
+        fail(`备份 ${relPath} 失败：${err && err.message ? err.message : err}；本次已写入的受管文件保留、清单未更新；修复后重跑 trail update 会自动修复清单哈希。`);
+      }
+    }
+    try {
+      copyManagedAtomic(src, dest);
+    } catch (err) {
+      fail(`写入 ${relPath} 失败：${err && err.message ? err.message : err}；目标文件未改或保持原样、清单未更新；修复后重跑 trail update 会自动修复清单哈希。`);
+    }
+  };
+  for (const f of missing) {
+    const dest = path.join(target, ...f.rel.split('/'));
+    writeOrFail(f.src, dest, f.rel, false);
+    files[f.rel] = srcHashByRel.get(f.rel);
+    writtenMissing += 1;
+    log(`  ✓ 补装：${f.rel}`);
+  }
+  for (const f of upgrade) {
+    const dest = path.join(target, ...f.rel.split('/'));
+    writeOrFail(f.src, dest, f.rel, true);
+    files[f.rel] = srcHashByRel.get(f.rel);
+    writtenUpgrade += 1;
+    log(`  ✓ 升级：${f.rel}（升级前已备份到 .trail/.backups/）`);
+  }
+  for (const f of conflict) {
+    const decision = decisions.get(f.rel) || 'skip';
+    const dest = path.join(target, ...f.rel.split('/'));
+    if (decision === 'overwrite') {
+      writeOrFail(f.src, dest, f.rel, true);
+      files[f.rel] = srcHashByRel.get(f.rel);
+      writtenOverwrite += 1;
+      log(`  ✓ 覆盖：${f.rel}（覆盖前已备份到 .trail/.backups/）`);
+    } else if (decision === 'create-new') {
+      // 写 .new 仍是未解决冲突：原文件与清单哈希不变，退出码计为未解决。
+      unresolved += 1;
+      const newDest = `${dest}.new`;
+      if (exists(newDest)) {
+        log(`  ! ${f.rel}.new 已存在，保留上次的对比副本，未覆盖；原文件与清单哈希未改。`);
+        existingNew.push(f.rel);
+      } else {
+        try {
+          writeTextAtomic(newDest, readText(f.src));
+        } catch (err) {
+          fail(`写入 ${f.rel}.new 失败：${err && err.message ? err.message : err}；原文件保留、清单未更新；修复后重跑 trail update 会自动修复清单哈希。`);
+        }
+        log(`  · 已写对比副本：${f.rel}.new（内容等于调用方模板；原文件与清单哈希未改，合并后自行删除）`);
+      }
+    } else {
+      // 跳过（含交互 EOF 默认的 skip、非交互默认跳过）是未解决冲突。
+      unresolved += 1;
+      log(`  · 跳过冲突：${f.rel}（原文件与清单哈希保留）`);
+    }
+  }
+
+  const kitChanged = m.kitVersion !== cliVersion;
+  const wroteAny = writtenMissing + writtenUpgrade + writtenOverwrite > 0;
+  const repairedCount = hashRepair.length;
+  for (const f of hashRepair) files[f.rel] = srcHashByRel.get(f.rel);
+  if (wroteAny || kitChanged || repairedCount > 0) {
+    const nextManifest = { ...m, kitVersion: cliVersion, files };
+    try {
+      writeTextAtomic(manifestFile, `${JSON.stringify(nextManifest, null, 2)}\n`);
+    } catch (err) {
+      fail(`写入安装清单失败：${err && err.message ? err.message : err}；受管文件已写但清单未更新，修复权限后重跑 trail update 会自动修复清单哈希。`);
+    }
+  }
+
+  log('');
+  if (wroteAny) {
+    log(
+      `✓ 已把受管文件刷新到调用方 CLI ${cliVersion}：补装 ${writtenMissing} · 升级 ${writtenUpgrade} · 覆盖 ${writtenOverwrite}${repairedCount ? ` · 修复清单哈希 ${repairedCount}` : ''}。`,
+    );
+  } else if (!unresolved && !repairedCount) {
+    log(`✓ 已是最新（${cliVersion}）；未写任何文件。`);
+  } else if (repairedCount && !unresolved && !kitChanged) {
+    log(`✓ 已修复 ${repairedCount} 个文件的清单哈希（内容已等于调用方 CLI ${cliVersion} 模板）；受管文件未改动。`);
+  } else if (!kitChanged) {
+    log(`受管文件没有需要写入的变更（调用方 CLI ${cliVersion}）；未写任何文件。`);
+  } else {
+    log(`调用方 CLI ${cliVersion} 没有可自动写入的受管文件变更；安装清单版本已记为 ${cliVersion}。`);
+  }
+  if (unresolved > 0) {
+    log(`! 仍有 ${unresolved} 个冲突未解决（按跳过 / 写 .new 处理）；原文件保留，下次运行会再次提示。`);
+    log('  下一步：用 --force 覆盖 / --skip-all 跳过 / --create-new 写 .new（或交互终端逐个选择）；合并后再运行一次 trail update 应得到「已是最新」。');
+    if (existingNew.length) log('  提示：已存在的 .new 副本未被覆盖，请先处理或删除后再运行。');
+    return 1;
+  }
+  log('  用户文件、任务记录与 journal 均未改动；未自动提交 Git。');
+  return 0;
+}
+
 async function main(argv = process.argv.slice(2)) {
   const { flags, positionals } = parseArgs(argv, {
     target: { type: 'string' },
@@ -778,6 +1231,10 @@ async function main(argv = process.argv.slice(2)) {
     'no-import-trellis': { type: 'boolean' },
     'keep-trellis': { type: 'boolean' },
     'bak-dir': { type: 'string' },
+    update: { type: 'boolean' },
+    'allow-downgrade': { type: 'boolean' },
+    'skip-all': { type: 'boolean' },
+    'create-new': { type: 'boolean' },
     help: { type: 'boolean' },
     version: { type: 'boolean' },
   });
@@ -791,6 +1248,27 @@ async function main(argv = process.argv.slice(2)) {
       return 0;
     }
     return await runInit(flags, positionals);
+  }
+  if (flags.update) {
+    if (flags.help) {
+      console.log(usage());
+      return 0;
+    }
+    if (positionals.length) fail(`trail update（install --update）不接受位置参数：${positionals.join(' ')}；用 trail update --help 看用法。`, 2);
+    const strategies = ['force', 'skip-all', 'create-new'].filter((key) => flags[key]);
+    if (strategies.length > 1) {
+      fail(`--force、--skip-all、--create-new 不能同时用（收到 ${strategies.map((k) => `--${k}`).join('、')}）；请只选一个冲突策略。`, 2);
+    }
+    const updateTarget = prepareTarget(flags.target || process.cwd());
+    return await doUpdate(updateTarget, flags);
+  }
+  const strayUpdateFlags = [
+    ['allow-downgrade', '--allow-downgrade'],
+    ['skip-all', '--skip-all'],
+    ['create-new', '--create-new'],
+  ].filter(([key]) => flags[key]);
+  if (strayUpdateFlags.length) {
+    fail(`${strayUpdateFlags.map(([, label]) => label).join('、')} 只配合 --update 使用；请运行 trail update --help 看用法。`, 2);
   }
   if (flags.help || (!flags.target && positionals.length === 0)) {
     console.log(usage());

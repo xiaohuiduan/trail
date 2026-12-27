@@ -13,6 +13,7 @@
 - 测试：`npm test`（Node 内置测试运行器，无第三方依赖）。
 - CLI 帮助：`node .trail/trail.mjs --help`。
 - 自举安装 / 刷新 manifest：`node install.mjs --target .`（在仓库根执行；不会改旧 `.trellis/`）。
+- 更新与升级（全局命令，只由全局 `trail` 提供，项目内 `.trail/trail.mjs` 不提供）：`trail upgrade --dry-run` 预览升级本机 npm 全局包（`--tag <tag|版本>` 指定发行标签或版本），`trail update --dry-run` 预览用当前 CLI 模板刷新已安装 Trail 的项目（受管文件自动升级、冲突按交互或 `--force` / `--skip-all` / `--create-new` 处理、`--allow-downgrade` 放行降级）；完整用法、退出码与冲突策略见 README「更新与升级」与 `--help`。
 - 不要引入运行时 npm 依赖；要求 Node >= 18.17，Windows PowerShell 与类 Unix 均可。
 
 ## 改代码的边界

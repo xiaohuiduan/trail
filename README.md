@@ -80,6 +80,33 @@ trail doctor
 - `--import-trellis` 会把旧的 Markdown 笔记与任务元数据只读导入 `.trail/imported/trellis/`，不把旧任务伪造成新的 Trail 任务。
 - 建议先在分支或副本中执行 `trail init --dsh --dry-run`。
 
+## 更新与升级
+
+全局 CLI 和项目模板是两个独立版本，用两条命令分别处理，互不替代：
+
+```bash
+# 升级本机 npm 全局安装的 @trail-workflow/trail（默认 @latest）；不改任何项目文件
+trail upgrade
+trail upgrade --tag beta        # 指定发行标签或版本，按 npm 规则
+trail upgrade --dry-run         # 只打印将执行的 npm 命令，不调用 npm
+
+# 用调用它的全局 CLI 自带模板刷新当前已安装 Trail 的 Git 项目（子目录也可运行）
+trail update
+trail update --dry-run          # 只打印计划，不写文件、不询问、不推进版本，计划成功退出码 0
+trail update --force            # 覆盖全部冲突文件（覆盖前备份）
+trail update --skip-all         # 跳过全部冲突文件
+trail update --create-new       # 为冲突文件写 <文件>.new 副本
+trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调用方模板刷新
+```
+
+- **`trail upgrade`** 只升级本机 npm 全局安装的 `@trail-workflow/trail`，在项目外也可用。`--tag <tag|版本>` 默认 `latest`，只允许字母、数字、点、连字符和下划线（`[A-Za-z0-9._-]`），非法值直接报错并以退出码 2 结束，不调用 npm；`--dry-run` 只打印 `npm install -g @trail-workflow/trail@<tag>`，不实际调用 npm、退出码 0。真实执行时按 npm 退出码返回（npm 不在 PATH 或失败时退出 1，并打印原因与下一步），不修改任何项目文件。这是 npm 全局安装；若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。升级失败不影响现有 CLI。
+- **`trail update`** 只由全局 CLI 提供，项目内 `.trail/trail.mjs` 没有 `update` 子命令。它从当前目录（子目录也行）找到 Git 仓库根，确认存在 `.trail/trail.mjs` 与 `.trail/.install-manifest.json`，否则以退出码 1 报错并提示先 `trail init`。当前目录不在 Git 仓库里同样报错退出 1。`trail update --help` 在项目外也可用。
+- **刷新规则**：只处理 `install.mjs` 的受管文件清单（`collectManaged`），沿用清单 `hosts`（旧清单缺 `hosts` 时按 `dsh` + `zcode` 兼容，不改写宿主集合）；不刷新宿主 hook 配置/注册，不装/卸宿主。自动扩展/插件型 hook 资产（如 OMP/Pi 扩展、OpenCode 插件）只在清单的 `hookFiles` 已记录该文件（旧清单没有 `hookFiles` 时看 `files` 是否登记过）时才升级，安装时被 `--no-hooks` 或因冲突跳过、从未安装的资产不会被补装。未改过的受管文件自动升级到调用方模板；清单中缺失的受管文件补装（不区分是否用户主动删除）；模板源与目标同一文件的 self 情形（本仓库自举）不改动也不报冲突；LF 规范哈希保证 CRLF 工作区不误报冲突。用户文件（`voice.md`、`INDEX.md`、`config.json`、任务记录、journal、archive 等）始终保留。清单里已有但当前模板不再包含的旧文件不删除，只在输出中提示。
+- **冲突与备份**：用户改过的受管文件算冲突。交互终端（stdin 与 stdout 都是 TTY 且未给冲突标志）逐个询问 `[y]` 覆盖 / `[s]` 跳过 / `[n]` 写 `.new` 副本 / `[a]` 应用到剩余全部；输入不合法重新询问，EOF 按跳过处理。非交互且未给冲突标志时跳过全部冲突、不阻塞等待输入，并以退出码 1 结束，提示可用标志。`--force` / `--skip-all` / `--create-new` 互斥，同时传入多个是参数错误，退出码 2。覆盖（含自动升级写入前）把原文件备份到 `.trail/.backups/`（文件名带 `.update-`）；`.new` 内容等于调用方模板，原文件与清单哈希不变；若 `<文件>.new` 已存在则不覆盖、保留上次的对比副本并提示；`.new` 与跳过的冲突都会让退出码为 1（仍有未解决冲突）。被跳过或写 `.new` 的冲突不会把新哈希写进 manifest，下次运行仍会提示。
+- **版本**：项目清单 `kitVersion` 高于调用方 CLI 版本时默认拒绝执行（退出 1，不写任何文件），提示先 `trail upgrade` 或确认降级时加 `--allow-downgrade`；加 `--allow-downgrade` 后按调用方模板刷新并把 `kitVersion` 写成调用方版本。清单缺 `kitVersion` 或版本无法解析（只支持 `x.y.z`，预发布等按未知处理）不阻止更新，提示后按调用方模板继续。同版本无变化时不写任何文件并报告已是最新（幂等）。`--dry-run` 在参数合法、计划成功时恒退出 0（有冲突或降级预览也是 0），在降级场景只提示正式运行会拒绝；参数解析错误仍退出 2。
+- **退出码**：`0` = 全部冲突已解决（覆盖或交互逐个回答覆盖）或无冲突且处理完成/无变化，以及参数合法、计划成功的 `--dry-run`；`1` = 仍有未解决冲突（跳过、写 `.new`、`.new` 已存在、非交互默认跳过、交互 EOF）、版本拒绝、安装缺失或执行错误；`2` = 参数错误（互斥策略标志、未知参数、多余位置参数），参数错误仍退出 2（`--dry-run` 也一样，不会掩盖参数错误）。写入/备份失败会保留目标文件并保持清单不变；重试 `trail update` 时，磁盘内容已等于模板但清单哈希还是旧值的文件会自动修复清单哈希，不会覆盖真实冲突。
+- `trail update` 不自动执行 `trail upgrade`，不自动提交 Git，不修改用户主目录配置，也不读取远端版本做强制升级提示。`install.mjs --update --target <项目>` 是 `trail update` 使用的内部入口，一般直接用 `trail update` 即可。
+
 ## 默认直接做，重流程按需
 
 普通问答、实现和小修，读相关代码/文档后直接改、跑相关验证：**不加载整套流程、不建任务、不写多余报告，也不调用其他 trail 命令或翻 Trail 源码**。只有用户要计划/任务/交接，或改动跨多轮、高风险、需审批时，才走 `trail-think` 写 brief → 批准 → `trail-build` → `trail-check` → `trail-finish`。一个工作区一次只允许一个活跃任务（多个 worktree 可并行），批准前不改代码。
@@ -161,6 +188,8 @@ node .trail/trail.mjs close <id> --type feat
 | 命令 | 作用 |
 |---|---|
 | `trail init` | 在目标 Git 仓库安装 Trail；`--host` 选择 12 个宿主之一或多个（可重复/逗号分隔，别名见「支持的宿主与自动 hook」），支持旧 Trellis 检测与迁移 |
+| `trail upgrade [--tag <tag\|版本>] [--dry-run]` | 只升级本机 npm 全局安装的 `@trail-workflow/trail`（默认 `@latest`），不改项目文件；`--tag` 只允许 `[A-Za-z0-9._-]`，`--dry-run` 只打印将执行的 npm 命令且不调用 npm |
+| `trail update [--dry-run] [--force \| --skip-all \| --create-new] [--allow-downgrade]` | 全局 CLI 提供：用调用方 CLI 自带模板刷新当前已安装 Trail 的 Git 项目；受管文件自动升级、冲突按交互（覆盖/跳过/写 `.new`/应用到全部）或非交互标志处理；`--dry-run` 只预览；不降级（除非 `--allow-downgrade`）；详见「更新与升级」 |
 | `new <slug> --title "…"` | 建任务并生成简报与检查骨架；支持 `--tier standard\|deep`、`--allow-dirty`，以及显式高级选项 `--worktree`（**由 Trail 自己调用 Git** 从 HEAD 建独立 worktree/分支，不依赖宿主工具，之后在该目录工作，不自动合并/清理）；其他工作区有任务时可并行，同一工作区已有活跃任务时拒绝并给出可照抄的 `--worktree` 命令；已识别会话最多一个未归档任务；`checks` 为空时警告但不阻止 |
 | `claim [id] [--takeover]` | 把当前工作区的活跃任务认领给当前会话（写 `.trail/.runtime/owners/<id>.json`，不提交、不改任务记录）；不传 id 时要求当前工作区恰好一个活跃任务；未识别会话失败并提示设置 `TRAIL_SESSION_ID`；被其他会话持有或归属未知时需 `--takeover` |
 | `approve [id] --note "…"` | 记录用户批准与当前范围摘要 `approved_scope`，进入实现阶段；`--note` 必填且非空；范围变化后由用户重新确认再重批 |
@@ -213,6 +242,8 @@ node install.mjs --target <项目> --dry-run      # 只看计划
 node install.mjs --target <项目> --force        # 覆盖被改过的受管文件
 node install.mjs --target <项目> --uninstall    # 移除受管文件、AGENTS 块、Trail hooks
 ```
+
+日常更新请用全局 `trail upgrade`（升级全局 CLI）与 `trail update`（刷新项目受管文件），见上方「更新与升级」。下面这些是底层安装器命令，适合自举、排查或脚本使用。
 
 `--uninstall` 会保留 `.trail/tasks`、`archive`、`journal`、`.runtime`、`voice.md`、`voice-examples.md`、`INDEX.md`、`config.json` 与 `NOW.md`。用户文件不会在升级时被覆盖；`--force` 要谨慎使用。
 

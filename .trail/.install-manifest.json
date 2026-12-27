@@ -1,6 +1,6 @@
 {
   "tool": "trail",
-  "kitVersion": "0.2.0",
+  "kitVersion": "0.2.1",
   "files": {
     ".agents/skills/trail-build/SKILL.md": "dcf24f75bdf0757290c57f16d121e8c961c2ef4c5d3ca395979216392048d61d",
     ".agents/skills/trail-check/references/reviewer.md": "93df72bde10f04969f5f57a2d2923e1e4f1ec82d60ec8642a6301abe60ca86ba",

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { restoreTrellis } from '../.trail/lib/trellis-migrate.mjs';
+import { parseArgs } from '../.trail/lib/util.mjs';
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INSTALLER = path.join(PKG_ROOT, 'install.mjs');
@@ -33,6 +34,22 @@ function helpText() {
   trail restore-trellis [备份目录]
       从 bak/trellis-* 恢复 Trellis 资产、AGENTS/CLAUDE 块和 hooks（保留 Trail 安装）。
 
+更新（全局命令）：
+  trail upgrade [--tag <tag|版本>] [--dry-run]
+      升级本机 npm 全局安装的 @trail-workflow/trail（默认 @latest），不改当前项目文件。
+      --tag 指定发行标签或版本（只允许字母、数字、点、连字符和下划线，如 beta、1.2.3）；
+      --dry-run 只打印将执行的 npm 命令，不实际调用 npm。
+      这是 npm 全局安装；若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。
+      npm 不在 PATH 或安装失败时退出码非零，现有 CLI 与项目文件不改动。
+  trail update [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
+      用调用它的全局 CLI 自带模板刷新当前已安装 Trail 的 Git 项目（项目内 .trail/trail.mjs 不提供 update）。
+      未改过的受管文件自动升级；改过的冲突文件在交互终端逐个询问 [y] 覆盖 / [s] 跳过 / [n] 写 .new 副本 /
+      [a] 应用到剩余全部。非交互且未给冲突标志时跳过冲突、不阻塞，并以退出码 1 结束。
+      --force / --skip-all / --create-new 互斥；--dry-run 只打印计划、不写文件也不询问（计划成功时退出码 0；参数错误仍为 2）。
+      项目 kitVersion 高于调用方 CLI 时默认拒绝：先 trail upgrade，或确认要降级时加 --allow-downgrade。
+      覆盖或自动升级前备份到 .trail/.backups/；用户文件（voice、INDEX、config、任务记录、journal 等）始终保留。
+      --help 看 trail update 的完整用法与退出码说明。
+
 任务命令（在已安装 Trail 的项目内或子目录运行，会转交给项目的 .trail/trail.mjs）：
   new、approve、checkpoint、verify、review、close、next、resume、recall、status、doctor
 
@@ -47,6 +64,8 @@ function helpText() {
   trail new add-tag-filter --title "加标签筛选"
   trail next
   trail resume
+  trail upgrade --dry-run
+  trail update --dry-run
 `;
 }
 
@@ -118,6 +137,206 @@ function cmdRestore(rest) {
   }
 }
 
+const UPGRADE_TAG_RE = /^[A-Za-z0-9._-]+$/;
+
+function upgradeHelpText() {
+  return `用法：trail upgrade [--tag <tag|版本>] [--dry-run]
+
+升级本机已安装的 @trail-workflow/trail 全局包（npm 全局安装），不改当前项目文件。
+默认安装 @trail-workflow/trail@latest；项目模板请用 trail update 刷新。
+
+选项：
+  --tag <tag|版本>  指定发行标签或版本（如 latest、beta、1.2.3）；默认 latest。
+                    只允许字母、数字、点、连字符和下划线（[A-Za-z0-9._-]），且不能以连字符开头；
+                    非法值直接报错并以退出码 2 结束，不调用 npm。
+  --dry-run         只打印将执行的 npm 命令，不实际调用 npm。
+  --help, -h        显示本帮助。
+
+说明：
+  - 执行 npm install -g @trail-workflow/trail@<tag>；这是 npm 全局安装，
+    若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。
+  - 在项目外也可用；不修改任何项目文件。
+  - 按 npm 的退出码返回；npm 不在 PATH 或执行失败时打印原因与下一步。
+  - 升级全局 CLI 不会自动刷新项目；刷新项目请在项目内运行 trail update。
+`;
+}
+
+function updateHelpText() {
+  return `用法：trail update [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
+
+用调用它的全局 CLI 自带模板与安装器，把当前已安装 Trail 的 Git 项目刷新到该 CLI 版本。
+只由全局 CLI 提供；项目内 .trail/trail.mjs 没有 update 子命令。在项目子目录也可运行。
+未改过的受管文件自动升级；改过的受管文件（冲突）不静默覆盖；用户文件与任务记录始终保留。
+不刷新宿主 hook 配置/注册，不改变已安装宿主集合，不自动提交 Git。
+
+选项：
+  --dry-run            只打印计划、冲突列表与将采用的策略；不写任何文件、不询问、不推进版本；
+                       有冲突时只要参数合法、计划成功也以退出码 0 结束；参数解析错误仍退出 2。
+  --force              覆盖全部冲突文件；覆盖前备份原文件到 .trail/.backups/。
+  --skip-all           跳过全部冲突文件；保留原文件与原清单哈希。
+  --create-new         为冲突文件写 <文件>.new 副本（内容等于调用方模板），原文件与清单哈希不变；
+                       若 .new 已存在则保留上次的对比副本并提示；退出码 1（仍有未解决冲突）。
+  --allow-downgrade    项目 kitVersion 高于调用方 CLI 版本时，仍按调用方模板刷新并写入调用方版本。
+  --help, -h           显示本帮助。
+
+冲突策略（--force / --skip-all / --create-new 互斥，同时传入多个退出 2）：
+  - 交互（stdin 与 stdout 都是终端且未给冲突标志）：逐个冲突询问
+    [y] 覆盖 / [s] 跳过 / [n] 写 .new 副本 / [a] 应用到剩余全部（选 a 后再问一次 y/s/n）；
+    输入不合法会重新询问；EOF 按跳过处理。
+  - 非交互且未给冲突标志：跳过全部冲突，不阻塞等待输入，以退出码 1 结束并列出可用标志。
+
+版本与退出码：
+  - 项目清单 kitVersion 高于调用方 CLI：默认拒绝并退出 1，先 trail upgrade 或加 --allow-downgrade。
+  - 清单缺 kitVersion 或版本无法解析（只支持 x.y.z）：不阻止更新，提示后按调用方模板继续。
+  - 0 = 无冲突或全部冲突已解决且处理完成/无变化；1 = 仍有未解决冲突、版本拒绝或执行错误；
+    2 = 参数错误（如互斥标志同时传入、未知参数、多余位置参数）。
+    --dry-run 在参数合法且计划打印成功时恒退出 0（有冲突或降级预览也是 0）；参数错误仍退出 2。
+`;
+}
+
+function findNpmOnPathWin() {
+  let pathValue = '';
+  for (const key of Object.keys(process.env)) {
+    if (key.toLowerCase() === 'path') {
+      pathValue = process.env[key] || '';
+      break;
+    }
+  }
+  for (const rawDir of pathValue.split(path.delimiter)) {
+    const dir = rawDir.replace(/^"|"$/g, '').trim();
+    if (!dir) continue;
+    for (const name of ['npm.cmd', 'npm.exe', 'npm.bat']) {
+      if (fs.existsSync(path.join(dir, name))) return path.join(dir, name);
+    }
+  }
+  return null;
+}
+
+function cmdUpgrade(rest) {
+  let parsed;
+  try {
+    parsed = parseArgs(rest, {
+      tag: { type: 'string' },
+      'dry-run': { type: 'boolean' },
+      help: { type: 'boolean' },
+    });
+  } catch (err) {
+    console.error(`✗ ${err && err.message ? err.message : err}`);
+    return 2;
+  }
+  const { flags, positionals } = parsed;
+  if (flags.help) {
+    console.log(upgradeHelpText());
+    return 0;
+  }
+  if (positionals.length) {
+    console.error(`✗ trail upgrade 不接受位置参数：${positionals.join(' ')}；用 trail upgrade --help 看用法。`);
+    return 2;
+  }
+  const tag = flags.tag === undefined ? 'latest' : String(flags.tag);
+  if (tag.startsWith('-') || !UPGRADE_TAG_RE.test(tag)) {
+    console.error(`✗ 非法 tag：${JSON.stringify(tag)}。只允许字母、数字、点、连字符和下划线（[A-Za-z0-9._-]），且不能以连字符开头；未调用 npm。`);
+    return 2;
+  }
+  const spec = `@trail-workflow/trail@${tag}`;
+  if (flags['dry-run']) {
+    console.log(`[dry-run] 将执行：npm install -g ${spec}`);
+    console.log('  未调用 npm，未修改全局包或项目文件。');
+    return 0;
+  }
+  const npmArgs = ['install', '-g', spec];
+  let result;
+  if (process.platform === 'win32') {
+    // Windows 的 npm 是 .cmd shim：先在 PATH 里确认存在，再由 cmd.exe 按 basename 经 PATH 调用。
+    // 不把 npm 的完整路径交给 /c（路径含空格会被拆开），也不拼 shell 字符串；
+    // tag 已按白名单校验且不以连字符开头，参数不经过 shell 字符串插值。
+    const npmOnPath = findNpmOnPathWin();
+    if (!npmOnPath) {
+      console.error(`✗ 找不到 npm：在 PATH 中没有找到 npm.cmd，无法升级全局 CLI（${spec}）。`);
+      console.error('  下一步：确认已安装 Node.js（自带 npm），检查 PATH 后重试；未修改任何项目文件。');
+      return 1;
+    }
+    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+    result = spawnSync(comspec, ['/d', '/s', '/c', path.basename(npmOnPath), ...npmArgs], {
+      stdio: 'inherit',
+      shell: false,
+      windowsHide: false,
+    });
+  } else {
+    result = spawnSync('npm', npmArgs, { stdio: 'inherit', shell: false, windowsHide: false });
+  }
+  if (result.error) {
+    const reason =
+      result.error.code === 'ENOENT'
+        ? '找不到 npm（可能尚未安装 Node.js，或 PATH 里没有 npm）'
+        : result.error.message;
+    console.error(`✗ 无法运行 npm：${reason}；升级 ${spec} 失败。`);
+    console.error('  下一步：确认已安装 Node.js（自带 npm），检查 PATH 后重试；未修改任何项目文件。');
+    return 1;
+  }
+  if (result.status === 0) {
+    console.log(`✓ 已更新全局 CLI：${spec}`);
+    console.log('  这是 npm 全局安装；不改当前项目文件。项目模板用 trail update 刷新。');
+    return 0;
+  }
+  const code = typeof result.status === 'number' ? result.status : 1;
+  const signal = result.signal ? `，信号 ${result.signal}` : '';
+  console.error(`✗ npm 全局安装失败（退出码 ${code}${signal}）：${spec}`);
+  console.error('  下一步：检查 npm、PATH、全局安装权限与网络后重试；现有 CLI 未改动，未修改任何项目文件。');
+  return code || 1;
+}
+
+function cmdUpdate(rest) {
+  let parsed;
+  try {
+    parsed = parseArgs(rest, {
+      'dry-run': { type: 'boolean' },
+      force: { type: 'boolean' },
+      'skip-all': { type: 'boolean' },
+      'create-new': { type: 'boolean' },
+      'allow-downgrade': { type: 'boolean' },
+      help: { type: 'boolean' },
+    });
+  } catch (err) {
+    console.error(`✗ ${err && err.message ? err.message : err}`);
+    return 2;
+  }
+  const { flags, positionals } = parsed;
+  if (flags.help) {
+    console.log(updateHelpText());
+    return 0;
+  }
+  if (positionals.length) {
+    console.error(`✗ trail update 不接受位置参数：${positionals.join(' ')}；用 trail update --help 看用法。`);
+    return 2;
+  }
+  const strategies = ['force', 'skip-all', 'create-new'].filter((key) => flags[key]);
+  if (strategies.length > 1) {
+    console.error('✗ --force、--skip-all、--create-new 不能同时用；请只选一个冲突策略。');
+    return 2;
+  }
+  const root = gitRoot(process.cwd());
+  if (!root) {
+    console.error('✗ 当前目录不在 Git 仓库里，trail update 只能刷新已安装 Trail 的 Git 项目；请进入项目根目录，或先运行 trail init。');
+    return 1;
+  }
+  if (!fs.existsSync(path.join(root, '.trail', 'trail.mjs'))) {
+    console.error('✗ 当前项目尚未安装 Trail（找不到 .trail/trail.mjs）；先在项目根运行 trail init。');
+    return 1;
+  }
+  if (!fs.existsSync(path.join(root, '.trail', '.install-manifest.json'))) {
+    console.error('✗ 当前项目缺少 Trail 安装记录（.trail/.install-manifest.json）；先运行 trail init 安装，或修复安装清单后重试。');
+    return 1;
+  }
+  const args = ['--update', '--target', root];
+  if (flags['dry-run']) args.push('--dry-run');
+  if (flags.force) args.push('--force');
+  if (flags['skip-all']) args.push('--skip-all');
+  if (flags['create-new']) args.push('--create-new');
+  if (flags['allow-downgrade']) args.push('--allow-downgrade');
+  return runNode(INSTALLER, args, { cwd: process.cwd() });
+}
+
 function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || ['--help', '-h', 'help'].includes(argv[0])) {
@@ -133,6 +352,8 @@ function main() {
   if (cmd === '--init') cmd = 'init';
   if (cmd === 'init') return cmdInit(rest);
   if (cmd === 'restore-trellis') return cmdRestore(rest);
+  if (cmd === 'upgrade') return cmdUpgrade(rest);
+  if (cmd === 'update') return cmdUpdate(rest);
 
   const root = findProjectRoot(process.cwd());
   if (!root) {
