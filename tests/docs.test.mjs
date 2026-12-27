@@ -507,6 +507,69 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(voiceExamples, /配合 \[voice\.md\]\(voice\.md\) 读/);
 });
 
+test('trail-think 先按前沿收敛再写 brief，分档加压且不绕过批准', () => {
+  const think = read('.agents', 'skills', 'trail-think', 'SKILL.md');
+  const voiceTpl = read('.trail', 'templates', 'voice.md');
+  const voice = read('.trail', 'voice.md');
+  const briefTpl = read('.trail', 'templates', 'brief.md');
+  const readme = read('README.md');
+
+  // AC-1：先列决策清单，按前沿分轮（编号/推荐答案/代价），答后重算，前沿为空且无默默假设才写 brief。
+  assert.match(think, /列决策清单/);
+  assert.match(think, /前沿＝前提已定的独立问题：一轮问完，每题编号、推荐答案、代价，让「是」＝接受推荐/);
+  assert.match(think, /依赖未决的下一轮；答后重算/);
+  assert.match(think, /前沿为空且无默默假设才写 brief/);
+  assert.doesNotMatch(think, /一次一个|一次只(?:问)?一个/, 'trail-think 不应再要求一次只问一个');
+
+  // AC-2：事实自己查（难查只读子代理且不阻塞），只问用户决定，不制造问题。
+  assert.match(think, /仓库事实自己查/);
+  assert.match(think, /难查派只读子代理查、worker 不派生，不等它先问其余/);
+  assert.match(think, /只问影响范围\/验收\/风险的用户决定，不制造问题/);
+
+  // AC-4：「你定/直接做」保留授权但显式列关键假设；摘要固定露出五类内容；批准仍要用户给且记原话。
+  assert.match(think, /「你定\/直接做」：保留授权，摘要\/brief 显式列替你定的关键假设/);
+  assert.match(think, /不可逆、数据\/权限、对外契约仍确认/);
+  assert.match(think, /一页摘要必含：关键决定（用户定的\/推荐被接受的）、关键假设、范围、AC、风险/);
+  assert.match(think, /停等用户下轮批准，不自动批准/);
+  assert.match(think, /approve <id> --note "<用户原话>"/);
+  assert.match(think, /`--note` 必填非空/);
+
+  // AC-5：三档差异 + 普通直接做不受影响。
+  assert.match(think, /普通直接做（见 AGENTS）和 Quick 不问/);
+  assert.match(think, /纯规则讨论不建任务/);
+  assert.match(think, /Standard 只对影响范围\/AC\/风险\/UX 用户决定跑 1–2 轮前沿/);
+  assert.match(think, /Deep 做完整决策树＋「所有 AC 通过，用户仍可能拒绝吗」压力测试/);
+  // 评审返工：压缩后仍保留关键操作提示（Quick、活跃任务、脏树、brief 固定段、voice 自检）。
+  assert.match(think, /Quick 不问（小修 `close --quick`）/);
+  assert.match(think, /有活跃任务先继续/);
+  assert.match(think, /脏树先 commit\/stash 或 `--allow-dirty`/);
+  assert.match(think, /写 `brief\.md`：固定段、删占位、AC 可验证、不写实现；按 voice 自检/);
+  assert.match(think, /Deep 加 design\/plan/);
+
+  // AC-3：voice 的提问规则（模板与仓库实际 voice 都要改）；不再一次一个。
+  for (const text of [voiceTpl, voice]) {
+    assert.match(text, /只问真正影响范围、验收或风险、仓库又答不了的问题/);
+    assert.match(text, /按前沿（前提已定、彼此独立的问题）分轮，独立问题成组一轮问完，依赖未决答案的留到下一轮/);
+    assert.match(text, /每题带编号、推荐答案和代价/);
+    assert.doesNotMatch(text, /一次一个/);
+    // 评审返工：「你定/直接做」只授权定方案，批准仍要下一轮明确给出并记原话。
+    assert.doesNotMatch(text, /我说「直接做」也算批准/, 'voice 不应把「直接做」当成已批准');
+    assert.match(text, /我说「你定\/直接做」只授权定方案，brief 要列关键假设/);
+    assert.match(text, /批准仍要我在下一轮明确给出并记入 `trail approve --note`/);
+  }
+  const openSection = briefTpl.split('## 开放问题')[1]?.split('\n## ')[0] || '';
+  assert.ok(openSection, 'brief 模板缺开放问题段');
+  assert.match(openSection, /只写明确延后且不影响本次验收的项/);
+  assert.match(openSection, /请批准时阻塞问题必须为零/);
+  assert.doesNotMatch(openSection, /待填写；没有就写「无」/);
+
+  // 用户可见变化同步到 README。
+  assert.match(readme, /按「前沿」（前提已定、彼此独立的问题）分轮/);
+  assert.match(readme, /「所有 AC 通过，用户仍可能拒绝吗」/);
+  assert.match(readme, /阻塞问题为零/);
+  assert.match(readme, /不会自动批准/);
+});
+
 test('改名无残留：旧技能/命令/阶段名不再出现在受管文档与源码', () => {
   const files = [
     'README.md',
