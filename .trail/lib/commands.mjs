@@ -100,6 +100,8 @@ import {
   reviewTargetState,
 } from './gates.mjs';
 import { evaluateNext, formatNext } from './next.mjs';
+import { getHost, listHostIds } from './hosts.mjs';
+import { inspectHostHook, hookTrustHint } from './hooks.mjs';
 
 const COMMIT_TYPES = ['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'style', 'perf', 'build', 'ci', 'revert'];
 const SKILL_NAMES = ['trail-think', 'trail-build', 'trail-check', 'trail-finish', 'trail-continue', 'trail-resume', 'trail-recall', 'trail-review', 'trail-debug', 'trail-gotchas'];
@@ -151,7 +153,7 @@ export function helpText() {
       新建任务（一个工作区一次只允许一个活跃任务；Quick 小修不建任务；config.checks 为空时警告但不阻止）
       工作区有未提交改动时默认拒绝：先 commit/stash，或显式 --allow-dirty 记 dirty_at_start 并在 close 警告；
       --worktree：从 HEAD 在 .trail/worktrees/<slug> 建独立分支/worktree（目录和分支由 Trail 调用 Git 创建，不需要当前 agent 工具内置的 worktree 功能），之后要在该目录工作；其他工作区有任务时可以并行，不自动合并或清理（收尾合并后用 trail cleanup）
-      当前工作区已有其他任务时拒绝并给出可照抄的 --worktree 命令；已识别会话最多持有一个未归档任务（TRAIL_SESSION_ID > DSH_SESSION_ID > ZCODE_SESSION_ID > CLAUDE 兼容变量）
+      当前工作区已有其他任务时拒绝并给出可照抄的 --worktree 命令；已识别会话最多持有一个未归档任务（会话变量优先级见下方「宿主与自动 hook」）
   claim [id] [--takeover]
       把当前工作区的活跃任务认领给当前会话（写入 .trail/.runtime/owners/<id>.json，不提交）；不传 id 时要求当前工作区恰好一个活跃任务
       未识别会话失败并提示设置 TRAIL_SESSION_ID；已被其他会话持有需 --takeover 才能接管；不修改任务记录、证据或 journal
@@ -184,12 +186,19 @@ export function helpText() {
   doctor            自检安装、技能、AGENTS 块、配置、hook、归属文件、NOW.md 跟踪与 Git 忽略/合并属性，以及各工作区活跃任务（多工作区各有任务是正常状态）
 
 续接（共享技能 10 个：think / build / check / finish / continue / resume / recall / review / debug / gotchas）：
-  trail-continue（DSH /trail-continue，ZCode 同名命令）是主 agent 的编排入口：显式续接，或用户说「继续 / 接着做 / 推进下一步」且有活跃任务时加载。
-    入口：当轮面包屑已带机器建议（动作 + 截断原因 + 是否需要人与人读备注）且期间没有新的写盘/阶段操作就直接用；没有当轮面包屑（DSH 没有文件式 hook）、被截断或每次阶段交接后，运行只读 trail next。
-    有子代理能力时，主 agent 只读 trail-think / trail-continue / trail-finish，按 next 派发独立 builder / checker / reviewer（DSH subagent，不用 fork；ZCode trail-builder / trail-checker / trail-reviewer），只传任务 id、角色、技能路径、阶段/返工类型与任务文件路径，收回结论、改动/报告路径、阻塞项与建议下一步；trail-think / trail-finish 由主 agent 自己执行。无子代理能力时主 agent 加载并执行对应阶段技能。
+  trail-continue（各宿主的同名技能入口，支持 /trail-continue）是主 agent 的编排入口：显式续接，或用户说「继续 / 接着做 / 推进下一步」且有活跃任务时加载。
+    入口：当轮面包屑已带机器建议（动作 + 截断原因 + 是否需要人与人读备注）且期间没有新的写盘/阶段操作就直接用；没有当轮面包屑（当前宿主未输出 hook 或被禁用）、被截断或每次阶段交接后，运行只读 trail next。
+    有子代理能力时，主 agent 只读 trail-think / trail-continue / trail-finish，按 next 派发独立 builder / checker / reviewer（使用宿主提供的子代理能力，例如 DSH subagent 不用 fork，或 ZCode trail-builder / trail-checker / trail-reviewer），只传任务 id、角色、技能路径、阶段/返工类型与任务文件路径，收回结论、改动/报告路径、阻塞项与建议下一步；trail-think / trail-finish 由主 agent 自己执行。无子代理能力时主 agent 加载并执行对应阶段技能。
     停点：无活跃任务、未批准、阻塞或缺信息、需改批准范围/契约/数据/权限、收尾提交前、同一判定无新产出地重复。
     不自动批准 brief、不自动新建任务、不自动提交；「继续」不等于批准或授权提交，收尾提交前须用户当轮明确同意。builder 报告完成而 next 仍是 trail-build 时，主 agent 核对 progress/磁盘成果齐全后才补 checkpoint --stage check 并重判。
-  trail next 只读，不用 state.next 路由（它只是人读备注）；trail-resume 只读复述，不自动推进。需要上次任务上下文且本轮没有续接卡（DSH 无文本钩子，或卡片被截断）时才运行 trail resume；没有东西可读时不重复读。
+  trail next 只读，不用 state.next 路由（它只是人读备注）；trail-resume 只读复述，不自动推进。需要上次任务上下文且本轮没有续接卡（当前宿主无输出 hook，或卡片被截断）时才运行 trail resume；没有东西可读时不重复读。
+
+宿主与自动 hook（12 个：${listHostIds().join(' / ')}）：
+  trail init --host <id> 可重复或逗号分隔（支持别名）；首次安装未指定 = dsh + zcode；已安装宿主追加不删除；--no-hooks 跳过全部自动 hook。
+  JSON 事件型：Claude Code / Codex / Trae / CodeBuddy / Qoder（SessionStart + UserPromptSubmit）、MiniMax Code（仅 SessionStart）；
+  扩展/插件型：Pi / OMP（before_agent_start）、OpenCode V2（context）；DSH / Kimi Code 无项目级 hook；ZCode 保持现有 .zcode hooks。
+  信任/启用步骤与各宿主未实测范围见 README；安装器不改用户主目录配置。
+  会话身份：TRAIL_SESSION_ID（显式）> DSH_SESSION_ID > ZCODE_SESSION_ID > CODEX_THREAD_ID > CLAUDE_CODE_SESSION_ID > CLAUDE_SESSION_ID；其它宿主只用显式 TRAIL_SESSION_ID。
 
 通用：
   --help            本帮助；<命令> --help 可看单命令参数（若支持）
@@ -837,7 +846,7 @@ export function cmdReview(root, argv) {
     console.log(`  评审要求：${req.required ? '必须' : '可选'} · ${req.reason}`);
     console.log(`  审阅目标：范围 ${target.scopeFingerprint.slice(0, 12)}… · 代码 ${target.codeFingerprint} · 证据 Run ${target.evidenceRun}`);
     console.log(`  review.md：${exists(reviewPath) ? rel(root, reviewPath) : '未生成'}`);
-    console.log('  下一步：主 agent 派 review 子代理（DSH subagent / ZCode trail-reviewer）读 review-pack.md 并写 review.md（结论 + 同目标 trail-review 回执）；无子代理能力时主 agent 降级执行并注明「主 agent 降级审查（非独立）」；完成后运行 trail review 查看状态。');
+    console.log('  下一步：主 agent 按宿主子代理能力派 review 子代理（如 DSH subagent / ZCode trail-reviewer）读 review-pack.md 并写 review.md（结论 + 同目标 trail-review 回执）；无子代理能力时主 agent 降级执行并注明「主 agent 降级审查（非独立）」；完成后运行 trail review 查看状态。');
     return 0;
   }
 
@@ -1430,9 +1439,11 @@ export function cmdDoctor(root, argv) {
   }
 
   // manifest / installed files
+  let manifest = null;
   if (exists(p.manifest)) {
     try {
       const m = JSON.parse(readText(p.manifest));
+      manifest = m;
       const entries = Object.entries(m.files || {});
       const missing = [];
       const changed = [];
@@ -1450,6 +1461,9 @@ export function cmdDoctor(root, argv) {
   } else {
     add('warn', '受管文件', '没有 .install-manifest.json（首次安装/自举后运行 node install.mjs --target .）');
   }
+  const hasManifestHosts = Boolean(manifest && Array.isArray(manifest.hosts));
+  const installedHostIds = hasManifestHosts ? manifest.hosts : manifest ? ['dsh', 'zcode'] : [];
+  const zcodeInstalled = installedHostIds.includes('zcode');
 
   // skills
   const missingSkills = [];
@@ -1472,25 +1486,27 @@ export function cmdDoctor(root, argv) {
   else add('pass', '共享技能', `${SKILL_NAMES.length} 个目录包在 .agents/skills/，name 与目录一致、description 合规`);
 
   // zcode commands / agents
-  const cmdMissing = SKILL_NAMES.filter((n) => !exists(path.join(root, '.zcode', 'commands', `${n}.md`)));
-  if (cmdMissing.length === SKILL_NAMES.length) add('warn', 'ZCode 命令', '未安装 .zcode/commands/trail-*.md（DSH 不需要；ZCode 可重装）');
-  else if (cmdMissing.length) add('warn', 'ZCode 命令', `缺少 ${cmdMissing.join('、')}`);
-  else add('pass', 'ZCode 命令', `${SKILL_NAMES.length} 个薄命令存在（/trail-* 或 $trail-*）`);
-  const agentMissing = AGENT_NAMES.filter((n) => !exists(path.join(root, '.zcode', 'agents', `${n}.md`)));
-  const badAgents = AGENT_NAMES.filter((n) => {
-    const f = path.join(root, '.zcode', 'agents', `${n}.md`);
-    if (!exists(f)) return false;
-    const fm = parseFrontmatter(readText(f)).data;
-    return fm.name !== n || !fm.description;
-  });
-  if (agentMissing.length === AGENT_NAMES.length) add('warn', 'ZCode 子代理', '未安装 .zcode/agents/trail-*.md（DSH 不需要；ZCode 可重装）');
-  else if (agentMissing.length) add('warn', 'ZCode 子代理', `缺少 ${agentMissing.join('、')}`);
-  else if (badAgents.length) add('warn', 'ZCode 子代理', `name/description 不合规：${badAgents.join('、')}`);
-  else add('pass', 'ZCode 子代理', `${AGENT_NAMES.length} 个定义存在（trail-builder / trail-checker / trail-reviewer）`);
+  if (zcodeInstalled) {
+    const cmdMissing = SKILL_NAMES.filter((n) => !exists(path.join(root, '.zcode', 'commands', `${n}.md`)));
+    if (cmdMissing.length === SKILL_NAMES.length) add('warn', 'ZCode 命令', '未安装 .zcode/commands/trail-*.md（ZCode 需要；重装可补齐）');
+    else if (cmdMissing.length) add('warn', 'ZCode 命令', `缺少 ${cmdMissing.join('、')}`);
+    else add('pass', 'ZCode 命令', `${SKILL_NAMES.length} 个薄命令存在（/trail-* 或 $trail-*）`);
+    const agentMissing = AGENT_NAMES.filter((n) => !exists(path.join(root, '.zcode', 'agents', `${n}.md`)));
+    const badAgents = AGENT_NAMES.filter((n) => {
+      const f = path.join(root, '.zcode', 'agents', `${n}.md`);
+      if (!exists(f)) return false;
+      const fm = parseFrontmatter(readText(f)).data;
+      return fm.name !== n || !fm.description;
+    });
+    if (agentMissing.length === AGENT_NAMES.length) add('warn', 'ZCode 子代理', '未安装 .zcode/agents/trail-*.md（ZCode 需要；重装可补齐）');
+    else if (agentMissing.length) add('warn', 'ZCode 子代理', `缺少 ${agentMissing.join('、')}`);
+    else if (badAgents.length) add('warn', 'ZCode 子代理', `name/description 不合规：${badAgents.join('、')}`);
+    else add('pass', 'ZCode 子代理', `${AGENT_NAMES.length} 个定义存在（trail-builder / trail-checker / trail-reviewer）`);
+  }
 
   // AGENTS block
   const agents = exists(path.join(root, 'AGENTS.md')) ? readText(path.join(root, 'AGENTS.md')) : '';
-  if (agents.includes('<!-- TRAIL:START -->') && agents.includes('<!-- TRAIL:END -->')) add('pass', 'AGENTS.md', 'Trail 路由块存在（两宿主都会读根 AGENTS.md）');
+  if (agents.includes('<!-- TRAIL:START -->') && agents.includes('<!-- TRAIL:END -->')) add('pass', 'AGENTS.md', 'Trail 路由块存在（各宿主读取根 AGENTS.md）');
   else add('fail', 'AGENTS.md', '缺少 <!-- TRAIL:START --> … <!-- TRAIL:END --> 路由块；重装 install.mjs 可写入');
 
   // config / voice / templates
@@ -1503,24 +1519,80 @@ export function cmdDoctor(root, argv) {
   } else add('fail', '记录骨架', '.trail/ 下 templates / config.json / INDEX.md 有缺失；重装 install.mjs');
 
   // zcode hooks
-  const zc = path.join(root, '.zcode', 'config.json');
-  if (exists(zc)) {
-    try {
-      const txt = readText(zc);
-      const cfg = JSON.parse(txt);
-      const events = cfg?.hooks?.events || {};
-      const hasTrail = /zcode-hook\.mjs/.test(txt);
-      if (!hasTrail) add('warn', 'ZCode hooks', '未配置 Trail hook（DSH 不需要；ZCode 重装并允许合并 hooks）');
-      else if (cfg?.hooks?.enabled !== true) add('warn', 'ZCode hooks', '已写 Trail hook 但 hooks.enabled 不是 true');
-      else {
-        const eventsFound = Object.entries(events).filter(([, arr]) => JSON.stringify(arr).includes('zcode-hook.mjs')).map(([k]) => k);
-        add('pass', 'ZCode hooks', `${eventsFound.join(' + ')} 已配置；工作区 hooks 需在 ZCode 设置→钩子手动信任后才生效（doctor 无法检测是否已信任）`);
+  if (zcodeInstalled) {
+    const zc = path.join(root, '.zcode', 'config.json');
+    if (exists(zc)) {
+      try {
+        const txt = readText(zc);
+        const cfg = JSON.parse(txt);
+        const events = cfg?.hooks?.events || {};
+        const hasTrail = /zcode-hook\.mjs/.test(txt);
+        if (!hasTrail) add('warn', 'ZCode hooks', '未配置 Trail hook（ZCode 重装并允许合并 hooks 可补齐）');
+        else if (cfg?.hooks?.enabled !== true) add('warn', 'ZCode hooks', '已写 Trail hook 但 hooks.enabled 不是 true');
+        else {
+          const eventsFound = Object.entries(events).filter(([, arr]) => JSON.stringify(arr).includes('zcode-hook.mjs')).map(([k]) => k);
+          add('pass', 'ZCode hooks', `${eventsFound.join(' + ')} 已配置；工作区 hooks 需在 ZCode 设置→钩子手动信任后才生效（doctor 无法检测是否已信任）`);
+        }
+      } catch (err) {
+        add('warn', 'ZCode hooks', `.zcode/config.json 解析失败：${err.message}`);
       }
-    } catch (err) {
-      add('warn', 'ZCode hooks', `.zcode/config.json 解析失败：${err.message}`);
+    } else {
+      add('warn', 'ZCode hooks', '没有 .zcode/config.json：ZCode 不会自动注入续接卡');
     }
+  }
+
+  // installed hosts: skills dirs / Claude rule / JSON hooks / extensions / V2 plugin
+  if (hasManifestHosts) {
+    const hostNames = [];
+    for (const id of installedHostIds) {
+      const h = getHost(id);
+      if (h) hostNames.push(h.name);
+      else add('warn', '已安装宿主', `清单含未知宿主 id：${id}`);
+    }
+    add('pass', '已安装宿主', `${hostNames.join('、')}（${installedHostIds.length} 个；自动 hook 只对已启用宿主生效）`);
+    const expectedHookHosts = new Set(Array.isArray(manifest.hookHosts) ? manifest.hookHosts : []);
+    for (const id of installedHostIds) {
+      const host = getHost(id);
+      if (!host) continue;
+      const missingHostSkills = [];
+      for (const dir of host.skillDirs || []) {
+        for (const name of SKILL_NAMES) {
+          if (!exists(path.join(root, ...`${dir}/${name}/SKILL.md`.split('/')))) missingHostSkills.push(`${dir}/${name}`);
+        }
+      }
+      if (missingHostSkills.length) {
+        add('warn', `${host.name} 技能`, `缺少：${missingHostSkills.slice(0, 4).join('、')}${missingHostSkills.length > 4 ? '…' : ''}（重装可补齐）`);
+      } else if (host.skillDirs && host.skillDirs.length) {
+        add('pass', `${host.name} 技能`, `${host.skillDirs.join('、')} 下 ${SKILL_NAMES.length} 个技能存在`);
+      }
+      if (host.instructionKind === 'claude-rule') {
+        const rule = path.join(root, '.claude', 'rules', 'trail.md');
+        if (!exists(rule) || !readText(rule).includes('@../../AGENTS.md')) {
+          add('warn', 'Claude Code 指令', '缺少 .claude/rules/trail.md 或未引用 @../../AGENTS.md；重装可补齐');
+        } else {
+          add('pass', 'Claude Code 指令', '.claude/rules/trail.md 引用 @../../AGENTS.md');
+        }
+      }
+      if (host.hook.kind === 'none') {
+        add('pass', `${host.name} hooks`, '无项目级 hook：基础支持（共享技能 + AGENTS.md 路由）');
+      } else if (id !== 'zcode' && ['json', 'extension', 'plugin'].includes(host.hook.kind)) {
+        const ins = inspectHostHook(root, host);
+        const expected = expectedHookHosts.has(id);
+        if (ins.state === 'ok') {
+          add('pass', `${host.name} hooks`, `${ins.detail}；${hookTrustHint(host)}`);
+        } else if (expected) {
+          add('warn', `${host.name} hooks`, `${ins.detail}；应已注册，重装可补齐`);
+        } else if (ins.state === 'invalid') {
+          add('warn', `${host.name} hooks`, `${ins.detail}（未自动修复）`);
+        } else {
+          add('pass', `${host.name} hooks`, '未启用自动 hook（--no-hooks 或安装时跳过）；基础支持仍可用，需要时重装');
+        }
+      }
+    }
+  } else if (manifest) {
+    add('pass', '已安装宿主', '旧清单无 hosts 字段：按 dsh、zcode 兼容');
   } else {
-    add('warn', 'ZCode hooks', '没有 .zcode/config.json：ZCode 不会自动注入续接卡；DSH 不受影响');
+    add('warn', '已安装宿主', '没有安装清单，无法判断已装宿主（先运行 trail init）');
   }
 
   // Git 合并与本地缓存规则

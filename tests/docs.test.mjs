@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { KIT } from './helpers.mjs';
+import { KIT, runNode } from './helpers.mjs';
 import { parseFrontmatter } from '../.trail/lib/util.mjs';
 import { helpText } from '../.trail/lib/commands.mjs';
 
@@ -53,7 +53,8 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   const snippet = read('.trail', 'templates', 'AGENTS.snippet.md');
   assert.ok(bytesOf(snippet) <= AGENTS_SNIPPET_BUDGET, `AGENTS.snippet 回涨：${bytesOf(snippet)} bytes > ${AGENTS_SNIPPET_BUDGET}`);
   // B7：resume 只在需要上次上下文且本轮没有续接卡时才运行；续接优先用当轮面包屑，否则 trail next。
-  assert.match(snippet, /需要上次任务上下文且本轮无续接卡（DSH 无文本钩子或卡片被截断）才运行 `node \.trail\/trail\.mjs resume`（只读）/);
+  assert.match(snippet, /需要上次任务上下文且本轮无续接卡（宿主无输出 hook 或卡片被截断）才运行 `node \.trail\/trail\.mjs resume`（只读）/);
+  assert.doesNotMatch(snippet, /DSH 无文本钩子|Claude 兼容变量/, 'AGENTS 模板不应把无 hook/会话变量说成只有 DSH/Claude');
   assert.doesNotMatch(snippet, /先运行 `node \.trail\/trail\.mjs resume`/);
   assert.match(snippet, /共享技能 10 个/);
   assert.match(snippet, /批准前不改代码/);
@@ -104,7 +105,8 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   }
   // B2：当轮面包屑新鲜时直接用；没有/截断/交接之后才运行 next。
   assert.match(continueSkill, /本轮面包屑有「建议：动作（是否需要人）：原因」且此后没有新的写盘\/阶段操作 → 直接用，不重复运行 `next`/);
-  assert.match(continueSkill, /没有当轮面包屑（DSH 无文件式 hook）、被截断，或刚完成写盘\/交接 → 运行 `node \.trail\/trail\.mjs next`（只读）/);
+  assert.match(continueSkill, /没有当轮面包屑（宿主无输出 hook）、被截断，或刚完成写盘\/交接 → 运行 `node \.trail\/trail\.mjs next`（只读）/);
+  assert.doesNotMatch(continueSkill, /DSH 无文件式 hook|ZCode 同名命令/, 'trail-continue 不应把无 hook 或命令说成 DSH/ZCode 专属');
   assert.match(continueSkill, /每次 worker 返回或阶段交接后重新运行 `next`/);
   assert.match(continueSkill, /一次调用推进到下一个需要人的门/);
   assert.match(continueSkill, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/);
@@ -366,7 +368,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(readme, /不传主会话推理/);
   assert.match(readme, /只收回结论、改动或报告路径、阻塞项与建议下一步/);
   assert.match(readme, /当轮面包屑已带机器建议/);
-  assert.match(readme, /没有当轮面包屑（DSH 没有文件式 hook）/);
+  assert.match(readme, /没有当轮面包屑（当前宿主没有输出 hook 或被禁用）/);
   assert.match(readme, /不输出决策、坑、journal、仓库或项目知识/);
   assert.match(readme, /短空闲卡/);
   assert.match(readme, /含机器建议 `action`、截断的 `reason`、是否需要人与人读备注/);
@@ -384,12 +386,12 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(readme, /journal-entry 的字段名允许用 `\*\*加粗\*\*`/);
   assert.match(readme, /`trail new` 创建成功后会再警告一次空的 `checks`/);
   assert.match(readme, /`--worktree` 是显式高级选项/);
-  assert.match(readme, /主根运行 `next` \/ `resume`、ZCode 钩子与 `NOW\.md` 会发现所有已注册工作区（主工作树、`\.trail\/worktrees\/\*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录/);
+  assert.match(readme, /主根运行 `next` \/ `resume`、自动 hook 与 `NOW\.md` 会发现所有已注册工作区（主工作树、`\.trail\/worktrees\/\*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录/);
   assert.match(readme, /同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令/);
   assert.match(readme, /本会话任务在别的 worktree 时给切换指针/);
   assert.match(readme, /不把别的会话任务当作本会话当前任务/);
   assert.match(readme, /无本会话任务且当前工作区空闲时 `next` 返回 `idle` 并说明其他活跃任务/);
-  assert.match(readme, /`TRAIL_SESSION_ID`（显式覆盖）> `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`/);
+  assert.match(readme, /`TRAIL_SESSION_ID`（显式覆盖）> `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CODEX_THREAD_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`/);
   assert.match(readme, /\*\*由 Trail 自己调用 Git\*\* 从 HEAD 在 `\.trail\/worktrees\/<slug>` 创建独立 worktree 与 `trail\/<slug>` 分支，不依赖当前 agent 工具内置的 worktree 能力/);
   assert.match(readme, /`trail claim <id> --takeover`/);
   assert.match(readme, /`\.trail\/\.gitattributes` 让 `journal\/\*\.md` 走 `merge=union`/);
@@ -397,16 +399,60 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(readme, /不提供强制删除/);
   assert.match(readme, /没有文件锁或操作系统级互斥/);
 
+  // AC-7：README 写清 12 个宿主、安装选择、每宿主 hook 方式/事件/信任步骤、会话表与未实测边界。
+  for (const phrase of [
+    '12 个宿主',
+    '`--host <id>`',
+    '`--no-hooks`',
+    '`--no-zcode-hooks`',
+    'Claude Code',
+    'Codex',
+    'OpenCode',
+    'Trae',
+    'CodeBuddy',
+    'Qoder',
+    'MiniMax Code',
+    'Pi',
+    'Oh My Pi',
+    'Kimi Code',
+    'DSH',
+    'ZCode',
+    '`.claude/rules/trail.md`',
+    '`.claude/settings.json`',
+    '`.codex/hooks.json`',
+    '`.trae/hooks.json`',
+    '`.codebuddy/settings.json`',
+    '`.qoder/settings.json`',
+    '`.minimax/hooks.json`',
+    '`.pi/extensions/trail/index.ts`',
+    '`.omp/extensions/trail/index.ts`',
+    '`.opencode/plugins/trail/index.js`',
+    'SessionStart',
+    'UserPromptSubmit',
+    'before_agent_start',
+    '`context`',
+    '`CODEX_THREAD_ID`',
+    '`CLAUDE_CODE_SESSION_ID`',
+    '不写用户主目录',
+    '未在真实宿主进程内实测',
+    '不支持 V1',
+    'DSH 与 Kimi Code 没有项目级 hook',
+  ]) {
+    assert.ok(readme.includes(phrase), `README 缺宿主/自动 hook 文档：${phrase}`);
+  }
+  assert.doesNotMatch(readme, /DSH 没有文件式 hook|DSH 没有文本钩子|ZCode 钩子与/, 'README 不应保留 DSH/ZCode 排他措辞');
+
   const agentsDoc = read('AGENTS.md');
   assert.match(agentsDoc, /10 个共享技能（think \/ build \/ check \/ finish \/ continue \/ resume \/ recall \/ review \/ debug \/ gotchas）/);
   assert.match(agentsDoc, /有子代理能力时主 agent 只读 think\/continue\/finish/);
+  assert.doesNotMatch(agentsDoc, /DSH 无文本钩子|Claude 兼容变量/, '根 AGENTS.md 的 Trail 路由块应为宿主无关措辞');
   for (const doc of [agentsDoc, readme, snippet]) {
     for (const route of ['trail-continue', '/trail-continue', 'trail next', 'trail-resume']) assert.ok(doc.includes(route), `用户入口文档缺少 ${route}`);
     for (const trigger of ['继续', '接着做', '推进下一步']) assert.ok(doc.includes(trigger), `用户入口文档缺少触发词 ${trigger}`);
     assert.match(doc, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/, '用户入口文档缺少完整的续接停点');
   }
   const installSource = read('install.mjs');
-  assert.match(installSource, /两宿主共享的 10 个技能/);
+  assert.match(installSource, /共享的 10 个技能/);
   assert.match(installSource, /'trail-continue'/);
   assert.match(installSource, /'trail-gotchas'/);
   for (const [name, doc] of [['README.md', readme], ['AGENTS.md', agentsDoc], ['install.mjs', installSource], ['.trail/templates/AGENTS.snippet.md', snippet]]) {
@@ -415,7 +461,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
 
   const help = helpText();
   assert.match(help, /共享技能 10 个：think \/ build \/ check \/ finish \/ continue \/ resume \/ recall \/ review \/ debug \/ gotchas/);
-  assert.match(help, /trail-continue（DSH \/trail-continue，ZCode 同名命令）/);
+  assert.match(help, /trail-continue（各宿主的同名技能入口，支持 \/trail-continue）/);
   assert.match(help, /继续 \/ 接着做 \/ 推进下一步/);
   assert.match(help, /当轮面包屑已带机器建议/);
   assert.match(help, /运行只读 trail next/);
@@ -428,7 +474,19 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(help, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/);
   assert.match(help, /trail next 只读，不用 state\.next 路由（它只是人读备注）/);
   assert.match(help, /trail-resume 只读复述，不自动推进/);
-  assert.match(help, /需要上次任务上下文且本轮没有续接卡（DSH 无文本钩子，或卡片被截断）时才运行 trail resume；没有东西可读时不重复读/);
+  assert.match(help, /需要上次任务上下文且本轮没有续接卡（当前宿主无输出 hook，或卡片被截断）时才运行 trail resume；没有东西可读时不重复读/);
+  assert.match(help, /宿主与自动 hook（12 个：/);
+  assert.match(help, /TRAIL_SESSION_ID（显式）> DSH_SESSION_ID > ZCODE_SESSION_ID > CODEX_THREAD_ID > CLAUDE_CODE_SESSION_ID > CLAUDE_SESSION_ID/);
+  assert.match(help, /--no-hooks 跳过全部自动 hook/);
+  const installHelp = runNode([path.join(KIT, 'install.mjs'), '--help']).stdout;
+  assert.match(installHelp, /--host <id>/);
+  assert.match(installHelp, /--no-hooks/);
+  assert.match(installHelp, /dsh \/ zcode \/ claude-code \/ codex \/ opencode \/ trae \/ codebuddy \/ qoder \/ minimax \/ pi \/ omp \/ kimi/);
+  assert.match(installHelp, /DSH 与 Kimi Code 无项目级 hook/);
+  assert.doesNotMatch(installHelp, /两宿主共享/);
+  const binHelp = runNode([path.join(KIT, 'bin', 'trail.mjs'), '--help']).stdout;
+  assert.match(binHelp, /--host <id>/);
+  assert.match(binHelp, /--no-hooks/);
   assert.match(help, /不自动批准 brief、不自动新建任务、不自动提交/);
   assert.match(help, /收尾提交前须用户当轮明确同意/);
   assert.match(help, /builder 报告完成而 next 仍是 trail-build 时，主 agent 核对 progress\/磁盘成果齐全后才补 checkpoint --stage check 并重判/);

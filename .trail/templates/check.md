@@ -32,7 +32,7 @@
 
 ## 独立审查（需要评审的任务填；见 `trail review`）
 
-- 审查者：trail-reviewer 子代理（DSH subagent / ZCode trail-reviewer）；无子代理能力时写「主 agent 降级审查（非独立）」
+- 审查者：独立审查子代理（按宿主子代理能力派发，如 DSH subagent / ZCode trail-reviewer）；无子代理能力时写「主 agent 降级审查（非独立）」
 - 发现与处理：指到 `review.md`
 
 ## 机器回执（checker 填写，报告里只保留一条）

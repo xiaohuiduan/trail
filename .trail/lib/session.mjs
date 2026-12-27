@@ -15,7 +15,9 @@ import {
  *
  * 契约：
  * - 优先级：TRAIL_SESSION_ID（显式，host=explicit）> DSH_SESSION_ID（dsh）> ZCODE_SESSION_ID（zcode）
- *   > CLAUDE_CODE_SESSION_ID > CLAUDE_SESSION_ID（ZCode 兼容回落，沿用 host=zcode）。
+ *   > CODEX_THREAD_ID（codex）> CLAUDE_CODE_SESSION_ID > CLAUDE_SESSION_ID（claude）。
+ * - host 标签只用于显示与 owner.host；判断是否同一会话仍只比较 session 哈希。
+ * - 其他新增宿主没有已确认的 CLI 会话变量，只用显式 TRAIL_SESSION_ID 自动归属。
  * - 去首尾空白后非空才算识别到；原始值不落盘、不打印，只保存 SHA-256 前 16 位十六进制。
  * - 归属文件：<工作区>/.trail/.runtime/owners/<task-id>.json，不进入 Git，也不参与合并。
  * - 无会话身份时保持旧规则：不写归属、不启用会话级检查；但已有 owner 文件的旧任务仍拒绝未识别会话写入。
@@ -26,6 +28,7 @@ export const SESSION_ENV_KEYS = [
   'TRAIL_SESSION_ID',
   'DSH_SESSION_ID',
   'ZCODE_SESSION_ID',
+  'CODEX_THREAD_ID',
   'CLAUDE_CODE_SESSION_ID',
   'CLAUDE_SESSION_ID',
 ];
@@ -50,11 +53,13 @@ export function resolveSession(env = process.env) {
   if (dsh) return { key: sessionKey(dsh), host: 'dsh' };
   const zcode = envValue(env, 'ZCODE_SESSION_ID');
   if (zcode) return { key: sessionKey(zcode), host: 'zcode' };
-  // ZCode 同时注入 Claude 兼容变量作为回落（旧版/兼容场景）。
+  const codex = envValue(env, 'CODEX_THREAD_ID');
+  if (codex) return { key: sessionKey(codex), host: 'codex' };
+  // Claude Code 会话变量（CLAUDE_SESSION_ID 为兼容回落）；不再标成 zcode。
   const claudeCode = envValue(env, 'CLAUDE_CODE_SESSION_ID');
-  if (claudeCode) return { key: sessionKey(claudeCode), host: 'zcode' };
+  if (claudeCode) return { key: sessionKey(claudeCode), host: 'claude' };
   const claude = envValue(env, 'CLAUDE_SESSION_ID');
-  if (claude) return { key: sessionKey(claude), host: 'zcode' };
+  if (claude) return { key: sessionKey(claude), host: 'claude' };
   return null;
 }
 

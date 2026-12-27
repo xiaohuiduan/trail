@@ -2,14 +2,17 @@
 /**
  * Trail 安装器：把 kit（本仓库）的受管文件装进目标项目。
  *
- *   node install.mjs --target <项目> [--dry-run] [--force] [--with-zcode-hooks] [--no-zcode-hooks]
+ *   node install.mjs --target <项目> [--host <id>]... [--dry-run] [--force] [--with-zcode-hooks] [--no-zcode-hooks] [--no-hooks]
  *   node install.mjs --target <项目> --check
  *   node install.mjs --target <项目> --uninstall [--force]
  *
  * 设计：
  * - 复制，不依赖 symlink；全部写受管文件与明确的受管块。
- * - 目标已有非 Trail 的 ZCode hooks 时默认不合并，需显式 --with-zcode-hooks。
- * - 先写临时文件再 rename；改 AGENTS.md / .zcode/config.json 前备份到 .trail/.backups/。
+ * - 宿主集合来自 .trail/lib/hosts.mjs（唯一注册表）；未指定 --host 时首次安装默认 DSH + ZCode；
+ *   已安装宿主追加不删除。显式 --host 只装所选宿主的专属文件。
+ * - 目标已有非 Trail 的 ZCode hooks 时默认不合并，需显式 --with-zcode-hooks；其它宿主的 hooks/settings
+ *   只追加/移除 Trail 条目（保留用户键，非法结构跳过并警告）。
+ * - 先写临时文件再 rename；改用户配置文件前备份到 .trail/.backups/。
  * - 幂等：重复安装不产生差异；升级只覆盖「用户没改过」的受管文件。
  */
 import fs from 'node:fs';
@@ -40,10 +43,30 @@ import {
 import { isGitRepo, git } from './.trail/lib/git.mjs';
 import { writeNow } from './.trail/lib/store.mjs';
 import { detectTrellis, formatDetection, migrateTrellis, importTrellisDocs, parseImportAnswer } from './.trail/lib/trellis-migrate.mjs';
+import {
+  HOSTS,
+  getHost,
+  listHostIds,
+  normalizeHostList,
+  resolveInstalledHosts,
+} from './.trail/lib/hosts.mjs';
+import {
+  ensureJsonHostConfig,
+  stripJsonHostConfig,
+  ensurePiSettings,
+  stripPiSettings,
+  ensureOpenCodePackage,
+  stripOpenCodePackage,
+  inspectHostHook,
+  isTrailHookEntry,
+  hookEventsLabel,
+  hookTrustHint,
+} from './.trail/lib/hooks.mjs';
 
 const KIT = path.dirname(fileURLToPath(import.meta.url));
 const SKILLS = ['trail-think', 'trail-build', 'trail-check', 'trail-finish', 'trail-continue', 'trail-resume', 'trail-recall', 'trail-review', 'trail-debug', 'trail-gotchas'];
 const HOOK_CMD = 'node "${ZCODE_PROJECT_DIR}/.trail/zcode-hook.mjs"';
+const ASSET_KINDS = new Set(['extension', 'plugin']);
 
 function kitVersion() {
   try {
@@ -57,13 +80,18 @@ function usage() {
   return `Trail ${kitVersion()} 安装器
 
 用法：
-  trail init [dsh|zcode] [--dsh|--zcode] [--target <项目目录>] [选项]
-  trail --init dsh
+  trail init [--host <id>[,<id>...]]... [--target <项目目录>] [选项]
+  trail init [dsh|zcode] [--dsh|--zcode] [选项]
+  trail --init --host claude --host codex
   node install.mjs --target <项目目录> [选项]
 
 选项：
   --init                  初始化入口（等价于全局 trail init）；支持 Trellis 检测/导入/备份
-  --dsh / --zcode         指定宿主：--dsh 不写 ZCode hooks；--zcode 写 ZCode hooks
+  --host <id>             选择宿主（可重复或逗号分隔，支持别名）：${listHostIds().join(' / ')}
+                          首次安装只装所选宿主；已安装宿主追加不删除；未指定且首次安装 = dsh + zcode
+  --dsh / --zcode         旧别名：等价于 --host dsh / --host zcode（不再顺带写另一宿主的专属文件）
+  --no-hooks              不安装任何自动 hook（ZCode、JSON 宿主、Pi/OMP/OpenCode 扩展/插件都跳过）；
+                          已有 Trail 注册不因它被删除
   --import-trellis        检测到 Trellis 时导入文档与任务元数据（md/txt + task.json + check/implement.jsonl）
   --no-import-trellis     检测到 Trellis 时只备份/停用，不导入
   --keep-trellis          不迁移 Trellis（保留共存；不会询问导入）
@@ -71,37 +99,59 @@ function usage() {
   --target <dir>          目标项目根（必须是 git 仓库根；也可作为位置参数）
   --dry-run               只显示将做什么，不写任何文件
   --force                 覆盖用户改过的受管文件 / 强制合并 hooks / 卸载时删除改过的受管文件
-  --check                 只检查目标项目与安装清单是否一致（缺失/被改则退出 1）；不安装
+  --check                 只检查目标项目与安装清单是否一致（受管文件、已装宿主技能/指令/hook 注册）；不安装
                           受管文本按 LF 规范哈希比较，CRLF/LF 往返不算改动；旧清单的原始哈希仍识别
   --with-zcode-hooks      目标 .zcode/config.json 已有别的 hooks 时，仍合并写入 Trail 的 SessionStart / UserPromptSubmit
-  --no-zcode-hooks        不安装 ZCode hooks（DSH 不受影响）
-  --uninstall             卸载受管文件、Trail 的 AGENTS 块与 Trail ZCode hooks；保留 .trail/ 记录与用户文件
+  --no-zcode-hooks        只跳过 ZCode hooks（其它宿主仍安装；--no-hooks 会跳过全部）
+  --uninstall             卸载受管文件、AGENTS 块、ZCode 与其它宿主的 Trail hook 条目、插件/扩展注册与
+                          Trail 添加的 OpenCode package type；保留用户设置、任务记录与 .trail/ 数据
   --restore-trellis <dir> 恢复命令由全局 trail restore-trellis [备份目录] 提供
   --help, --version
 
-装什么：
-  .trail/{trail.mjs,zcode-hook.mjs,lib/**,templates/**}    CLI 与模板
+装什么（共享的 10 个技能始终装到 .agents/skills/trail-*）：
+  .trail/{trail.mjs,zcode-hook.mjs,hooks/**,lib/**,templates/**}    CLI、共享 hook 入口与模板
   .trail/.gitattributes                                   journal/*.md merge=union（合并时两边追加自动保留）
   .trail/.gitignore                                       worktrees/NOW.md/.runtime 等本地路径不提交（NOW.md 从索引移出，文件保留）
-  .agents/skills/trail-*/SKILL.md（+ references）          两宿主共享的 10 个技能
-  .zcode/commands/trail-*.md                               ZCode 薄命令入口
-  .zcode/agents/trail-*.md                                 ZCode 子代理定义（builder / checker / reviewer）
+  .agents/skills/trail-*/SKILL.md（+ references）         共享的 10 个技能
+  宿主技能目录（按 --host 复制）：Claude Code .claude/skills、OpenCode .opencode/skills、Trae .trae/skills、
+    CodeBuddy .codebuddy/skills、Qoder .qoder/skills、MiniMax Code .minimax/skills、OMP .omp/skills；
+    DSH / ZCode / Codex / Pi / Kimi Code 直接读共享 .agents/skills
+  .claude/rules/trail.md（仅 Claude Code）                  @../../AGENTS.md
+  .zcode/commands/trail-*.md（仅 ZCode）                    ZCode 薄命令入口
+  .zcode/agents/trail-*.md（仅 ZCode）                      ZCode 子代理定义（builder / checker / reviewer）
+  自动 hook（选中宿主且未 --no-hooks，只增删 Trail 条目并保留用户配置）：
+    JSON 事件型：Claude Code .claude/settings.json、Codex .codex/hooks.json、Trae .trae/hooks.json（version 1）、
+      CodeBuddy .codebuddy/settings.json、Qoder .qoder/settings.json（SessionStart + UserPromptSubmit）、
+      MiniMax Code .minimax/hooks.json（仅 SessionStart）
+    ZCode：.zcode/config.json（SessionStart + UserPromptSubmit，默认行为不变）
+    扩展/插件型：Pi .pi/extensions/trail/index.ts + .pi/settings.json extensions 注册；
+      OMP .omp/extensions/trail/index.ts（自动发现）；OpenCode V2 .opencode/plugins/trail/index.js（package.json type=module）
+    DSH 与 Kimi Code 无项目级 hook：只装共享技能与 AGENTS.md 路由
   .trail/{voice.md,voice-examples.md,INDEX.md,config.json,NOW.md,tasks/,archive/,journal/}  缺失时生成（已存在则保留）
   首次生成的 .trail/config.json 中 checks 为空数组；检查命令需手动配置
   AGENTS.md 的 <!-- TRAIL:START -->…<!-- TRAIL:END --> 块（保留块外内容）
-  .zcode/config.json 的 SessionStart + UserPromptSubmit 钩子（可关）
 
-安装后：
-  - DSH：新开会话即可（会自动扫 .agents/skills；AGENTS.md 路由块说明何时 resume / next）。
-  - ZCode：打开 设置 → 钩子，信任本工作区 hooks（只需一次；配置变了要重新信任）；或先手动 $trail-xxx / /trail-xxx。
+安装后（安装器不改任何用户主目录配置，也不替你授予信任或启用开关；详见 README）：
+${HOSTS.filter((h) => h.hook.kind !== 'none')
+  .map((h) => `  - ${h.name}：${hookTrustHint(h)}`)
+  .join('\n')}
+  - DSH / Kimi Code：无项目级 hook，靠共享技能 + 根 AGENTS.md 路由。
   - 运行 node .trail/trail.mjs doctor 自检；node .trail/trail.mjs --help 看命令。
 `;
 }
 
-function collectManaged() {
+function collectManaged(hostIds, { hooks = true, skipHookFiles = [] } = {}) {
+  const ids = normalizeHostList(hostIds);
+  const hosts = ids.map((id) => getHost(id)).filter(Boolean);
+  const skipped = new Set(skipHookFiles);
   const out = [];
-  const add = (abs) => {
-    if (exists(abs) && fs.statSync(abs).isFile()) out.push({ src: abs, rel: rel(KIT, abs) });
+  const seen = new Set();
+  const add = (abs, destRel = null) => {
+    if (!exists(abs) || !fs.statSync(abs).isFile()) return;
+    const r = destRel || rel(KIT, abs).split(path.sep).join('/');
+    if (seen.has(r)) return;
+    seen.add(r);
+    out.push({ src: abs, rel: r });
   };
   add(path.join(KIT, '.trail', 'trail.mjs'));
   add(path.join(KIT, '.trail', 'zcode-hook.mjs'));
@@ -109,15 +159,36 @@ function collectManaged() {
   const dotGitignore = exists(path.join(KIT, '.trail', '.gitignore'))
     ? path.join(KIT, '.trail', '.gitignore')
     : path.join(KIT, '.trail', 'templates', 'trail.gitignore');
-  if (exists(dotGitignore)) out.push({ src: dotGitignore, rel: '.trail/.gitignore' });
+  if (exists(dotGitignore)) add(dotGitignore, '.trail/.gitignore');
   add(path.join(KIT, '.trail', '.gitattributes'));
   for (const f of listFiles(path.join(KIT, '.trail', 'lib'), { filter: (p) => p.endsWith('.mjs') })) add(f);
+  for (const f of listFiles(path.join(KIT, '.trail', 'hooks'))) add(f);
   for (const f of listFiles(path.join(KIT, '.trail', 'templates'), { filter: (p) => !p.endsWith('.DS_Store') })) add(f);
   for (const name of SKILLS) {
     for (const f of listFiles(path.join(KIT, '.agents', 'skills', name))) add(f);
   }
-  for (const f of listFiles(path.join(KIT, '.zcode', 'commands'), { filter: (p) => /trail-.*\.md$/i.test(p) })) add(f);
-  for (const f of listFiles(path.join(KIT, '.zcode', 'agents'), { filter: (p) => /trail-.*\.md$/i.test(p) })) add(f);
+  if (ids.includes('zcode')) {
+    for (const f of listFiles(path.join(KIT, '.zcode', 'commands'), { filter: (p) => /trail-.*\.md$/i.test(p) })) add(f);
+    for (const f of listFiles(path.join(KIT, '.zcode', 'agents'), { filter: (p) => /trail-.*\.md$/i.test(p) })) add(f);
+  }
+  for (const host of hosts) {
+    for (const skillDir of host.skillDirs || []) {
+      for (const name of SKILLS) {
+        const srcDir = path.join(KIT, '.agents', 'skills', name);
+        for (const f of listFiles(srcDir)) {
+          const suffix = rel(srcDir, f).split(path.sep).join('/');
+          add(f, `${skillDir}/${name}/${suffix}`);
+        }
+      }
+    }
+    if (host.instructionKind === 'claude-rule') {
+      add(path.join(KIT, '.trail', 'hook-templates', 'claude-rule', 'trail.md'), '.claude/rules/trail.md');
+    }
+    if (hooks && ASSET_KINDS.has(host.hook.kind) && !skipped.has(host.id)) {
+      const ext = host.hook.kind === 'plugin' ? 'index.js' : 'index.ts';
+      add(path.join(KIT, '.trail', 'hook-templates', host.hook.template, ext), host.hook.file);
+    }
+  }
   return out.sort((a, b) => a.rel.localeCompare(b.rel));
 }
 
@@ -210,10 +281,31 @@ function ensureTrailHooks(cfg) {
   return next;
 }
 
-function stripTrailHooks(cfg) {
+/**
+ * 安装前记录 ZCode hooks 形状的最小基线（是否原有 hooks、enabled、events），
+ * 用于卸载时只还原 Trail 改写的部分，不误删用户原本的空 hooks 结构。
+ */
+function captureZcodeHooksBaseline(rawText, cfg) {
+  if (rawText === null) return { hadHooks: false, hadEnabled: false, hadEvents: false, eventKeys: [] };
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null;
+  const hooks = cfg.hooks && typeof cfg.hooks === 'object' && !Array.isArray(cfg.hooks) ? cfg.hooks : null;
+  if (!hooks) return { hadHooks: false, hadEnabled: false, hadEvents: false, eventKeys: [] };
+  const events = hooks.events && typeof hooks.events === 'object' && !Array.isArray(hooks.events) ? hooks.events : null;
+  return {
+    hadHooks: true,
+    hadEnabled: Object.prototype.hasOwnProperty.call(hooks, 'enabled'),
+    enabled: hooks.enabled === undefined ? null : hooks.enabled,
+    hadEvents: Object.prototype.hasOwnProperty.call(hooks, 'events'),
+    eventKeys: events ? Object.keys(events) : [],
+  };
+}
+
+function stripTrailHooks(cfg, { baseline = undefined } = {}) {
   if (!cfg?.hooks?.events) return { changed: false, cfg };
   const next = JSON.parse(JSON.stringify(cfg));
   let changed = false;
+  const originalEventKeys =
+    baseline && typeof baseline === 'object' && Array.isArray(baseline.eventKeys) ? baseline.eventKeys : [];
   for (const [event, arr] of Object.entries(next.hooks.events)) {
     if (!Array.isArray(arr)) continue;
     const kept = [];
@@ -234,8 +326,45 @@ function stripTrailHooks(cfg) {
       }
       kept.push(entry);
     }
-    if (kept.length === 0) delete next.hooks.events[event];
-    else next.hooks.events[event] = kept;
+    if (kept.length === 0) {
+      if (originalEventKeys.includes(event)) next.hooks.events[event] = [];
+      else delete next.hooks.events[event];
+    } else next.hooks.events[event] = kept;
+  }
+  if (changed && next.hooks && typeof next.hooks === 'object') {
+    const eventsEmpty =
+      !next.hooks.events || (typeof next.hooks.events === 'object' && Object.keys(next.hooks.events).length === 0);
+    if (baseline && typeof baseline === 'object') {
+      // 还原 enabled 键：Trail 曾把 enabled 设为 true，卸载时仅在仍是 true 时还原基线。
+      if (baseline.hadEnabled) {
+        if (next.hooks.enabled === true && baseline.enabled !== true) {
+          next.hooks.enabled = baseline.enabled;
+          changed = true;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(next.hooks, 'enabled') && next.hooks.enabled === true) {
+        delete next.hooks.enabled;
+        changed = true;
+      }
+      // 还原 events 键：原本没有 events 且剥离后为空时删键；原本有则保留空对象。
+      if (eventsEmpty && !baseline.hadEvents && Object.prototype.hasOwnProperty.call(next.hooks, 'events')) {
+        delete next.hooks.events;
+        changed = true;
+      }
+      const remainingKeys = Object.keys(next.hooks);
+      const onlyTrailShape =
+        remainingKeys.every((k) => k === 'enabled' || k === 'events') &&
+        (!next.hooks.events ||
+          (typeof next.hooks.events === 'object' && Object.keys(next.hooks.events).length === 0));
+      if (!baseline.hadHooks && onlyTrailShape) {
+        delete next.hooks;
+        changed = true;
+      }
+    } else {
+      // 旧清单无基线时保持旧行为：仅当 hooks 只剩空的 enabled/events 才删 hooks 键。
+      const hookKeys = Object.keys(next.hooks);
+      if (hookKeys.length === 0) delete next.hooks;
+      else if (hookKeys.every((k) => k === 'enabled' || k === 'events') && eventsEmpty) delete next.hooks;
+    }
   }
   return { changed, cfg: next };
 }
@@ -246,6 +375,40 @@ function readJsonSafe(file) {
   } catch {
     return null;
   }
+}
+
+function pruneEmptyDirs(target, startDir) {
+  const root = path.resolve(target);
+  let cur = path.resolve(startDir);
+  for (;;) {
+    const relDir = path.relative(root, cur);
+    if (!relDir || relDir.startsWith('..') || path.isAbsolute(relDir)) break;
+    try {
+      fs.rmdirSync(cur);
+    } catch {
+      break;
+    }
+    cur = path.dirname(cur);
+  }
+}
+
+/**
+ * 扩展/插件受管文件是否会在本次安装中冲突（与 collectManaged 的冲突判定同口径）：
+ * 目标存在、内容与模板不同、不是可升级的自有旧版本、且未 --force。
+ * 冲突时仍保留在受管清单里以报告冲突并退出 1，但跳过该宿主的设置/注册与 hookHosts 标记。
+ */
+function wouldHookAssetConflict(target, host, prevFiles, force) {
+  if (!host || !ASSET_KINDS.has(host.hook.kind) || !host.hook.file || !host.hook.template) return false;
+  const ext = host.hook.kind === 'plugin' ? 'index.js' : 'index.ts';
+  const src = path.join(KIT, '.trail', 'hook-templates', host.hook.template, ext);
+  const dest = path.join(target, ...host.hook.file.split('/'));
+  if (!exists(dest)) return false;
+  if (path.resolve(src).toLowerCase() === path.resolve(dest).toLowerCase()) return false;
+  if (force) return false;
+  if (sha256FileCanonical(dest) === sha256FileCanonical(src)) return false;
+  const prevHash = prevFiles[host.hook.file];
+  if (prevHash && matchesManagedHash(dest, prevHash)) return false;
+  return true;
 }
 
 function doCheck(target) {
@@ -259,7 +422,8 @@ function doCheck(target) {
     console.error('✗ 安装记录损坏，无法解析。');
     return 1;
   }
-  const kit = collectManaged();
+  const installedHosts = Array.isArray(m.hosts) ? m.hosts : null;
+  const kit = collectManaged(installedHosts || ['dsh', 'zcode']);
   const kitByRel = new Map(kit.map((f) => [f.rel, f]));
   const missing = [];
   const modified = [];
@@ -274,19 +438,77 @@ function doCheck(target) {
     const k = kitByRel.get(relPath);
     if (k && !matchesManagedHash(k.src, hash)) outdated.push(relPath);
   }
+  const hostProblems = [];
+  if (installedHosts) {
+    const hookHosts = new Set(
+      Array.isArray(m.hookHosts)
+        ? m.hookHosts
+        : installedHosts.filter((id) => {
+            const h = getHost(id);
+            return h && (['json', 'extension', 'plugin'].includes(h.hook.kind) || h.id === 'zcode');
+          }),
+    );
+    for (const id of installedHosts) {
+      const host = getHost(id);
+      if (!host) {
+        hostProblems.push(`未知宿主 ${id}`);
+        continue;
+      }
+      for (const dir of host.skillDirs || []) {
+        const missingSkills = SKILLS.filter((n) => !exists(path.join(target, ...`${dir}/${n}/SKILL.md`.split('/'))));
+        if (missingSkills.length) hostProblems.push(`${host.name} 技能缺失：${missingSkills.join('、')}`);
+      }
+      if (host.instructionKind === 'claude-rule') {
+        const rule = path.join(target, '.claude', 'rules', 'trail.md');
+        if (!exists(rule) || !readText(rule).includes('@../../AGENTS.md')) {
+          hostProblems.push('缺少受管规则 .claude/rules/trail.md（应引用 @../../AGENTS.md）');
+        }
+      }
+      if (!hookHosts.has(host.id)) continue;
+      if (host.id === 'zcode') {
+        const zc = path.join(target, '.zcode', 'config.json');
+        if (!exists(zc)) hostProblems.push('缺少 .zcode/config.json 中的 ZCode hooks');
+        else {
+          const cfg = readJsonSafe(zc);
+          if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) hostProblems.push('.zcode/config.json 不是合法 JSON 对象');
+          else {
+            const missingEvents = ['SessionStart', 'UserPromptSubmit'].filter((ev) => {
+              const arr = cfg?.hooks?.events?.[ev];
+              return !(Array.isArray(arr) && arr.some((entry) => JSON.stringify(entry).includes('zcode-hook.mjs')));
+            });
+            if (cfg?.hooks?.enabled !== true || missingEvents.length) {
+              hostProblems.push(`.zcode/config.json 缺 Trail hooks${missingEvents.length ? `：${missingEvents.join('、')}` : '（hooks.enabled 不是 true）'}`);
+            }
+          }
+        }
+      } else {
+        const hs = inspectHostHook(target, host);
+        if (hs.state !== 'ok') hostProblems.push(`${host.name} hook 状态 ${hs.state}：${hs.detail}`);
+      }
+    }
+  }
   console.log(`Trail check · 目标 ${target}`);
-  console.log(`  清单版本：${m.kitVersion || '?'} · 受管文件：${Object.keys(m.files).length} 个`);
+  console.log(
+    `  清单版本：${m.kitVersion || '?'} · 受管文件：${Object.keys(m.files).length} 个 · 宿主：${installedHosts ? installedHosts.join('、') : '旧清单按 dsh、zcode 兼容'}`,
+  );
   if (missing.length) console.log(`  ✗ 缺失 ${missing.length} 个：${missing.slice(0, 8).join('、')}${missing.length > 8 ? '…' : ''}`);
   if (modified.length) console.log(`  ✗ 与清单不一致 ${modified.length} 个（被手改过）：${modified.slice(0, 8).join('、')}${modified.length > 8 ? '…' : ''}`);
   if (!missing.length && !modified.length) console.log('  ✓ 受管文件与安装清单一致');
+  if (hostProblems.length) {
+    console.log(`  ✗ 宿主/自动 hook 检查 ${hostProblems.length} 项：${hostProblems.slice(0, 6).join('；')}${hostProblems.length > 6 ? '…' : ''}`);
+  } else if (installedHosts) {
+    console.log('  ✓ 已安装宿主的技能/指令与已启用的自动 hook 注册齐全');
+  }
   if (outdated.length && !missing.length && !modified.length) console.log(`  · 有 ${outdated.length} 个文件在 kit 中有更新，可重跑安装器升级`);
-  return missing.length || modified.length ? 1 : 0;
+  return missing.length || modified.length || hostProblems.length ? 1 : 0;
 }
 
 function doUninstall(target, { dryRun, force }) {
   const manifestFile = path.join(target, '.trail', '.install-manifest.json');
   const m = exists(manifestFile) ? readJsonSafe(manifestFile) : null;
   const actions = [];
+  const warnings = [];
+  const created = new Set(Array.isArray(m?.createdConfigs) ? m.createdConfigs : []);
   if (m?.files) {
     for (const [relPath, hash] of Object.entries(m.files)) {
       const abs = path.join(target, ...relPath.split('/'));
@@ -294,7 +516,10 @@ function doUninstall(target, { dryRun, force }) {
       const matches = matchesManagedHash(abs, hash);
       if (matches || force) {
         actions.push(`remove ${relPath}${matches ? '' : '（被改过，--force）'}`);
-        if (!dryRun) fs.unlinkSync(abs);
+        if (!dryRun) {
+          fs.unlinkSync(abs);
+          pruneEmptyDirs(target, path.dirname(abs));
+        }
       } else {
         actions.push(`keep   ${relPath}（被改过；--force 才删）`);
       }
@@ -310,51 +535,142 @@ function doUninstall(target, { dryRun, force }) {
       if (!dryRun) {
         backupFile(target, agentsFile, 'uninstall');
         if (r.content.trim()) writeTextAtomic(agentsFile, r.content);
-        else fs.unlinkSync(agentsFile);
+        else {
+          fs.unlinkSync(agentsFile);
+          pruneEmptyDirs(target, path.dirname(agentsFile));
+        }
       }
     }
   }
   // zcode hooks
   const zc = path.join(target, '.zcode', 'config.json');
+  const legacyManifest = !(m && Array.isArray(m.hosts));
   if (exists(zc)) {
     const cfg = readJsonSafe(zc);
-    if (cfg) {
-      const { changed, cfg: next } = stripTrailHooks(cfg);
+    if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+      const zcodeBaseline =
+        m?.zcodeHooksBaseline && typeof m.zcodeHooksBaseline === 'object' && !Array.isArray(m.zcodeHooksBaseline)
+          ? m.zcodeHooksBaseline
+          : undefined;
+      const { changed, cfg: next } = stripTrailHooks(cfg, { baseline: zcodeBaseline });
       if (changed) {
-        actions.push('remove .zcode/config.json 里的 Trail hooks');
-        if (!dryRun) {
-          backupFile(target, zc, 'uninstall');
-          writeTextAtomic(zc, `${JSON.stringify(next, null, 2)}\n`);
+        const empty = Object.keys(next).length === 0;
+        if (empty && (created.has('.zcode/config.json') || legacyManifest)) {
+          actions.push('remove .zcode/config.json（仅含 Trail hooks，文件由 Trail 创建）');
+          if (!dryRun) {
+            backupFile(target, zc, 'uninstall');
+            fs.unlinkSync(zc);
+            pruneEmptyDirs(target, path.dirname(zc));
+          }
+        } else {
+          actions.push('remove .zcode/config.json 里的 Trail hooks');
+          if (!dryRun) {
+            backupFile(target, zc, 'uninstall');
+            writeTextAtomic(zc, `${JSON.stringify(next, null, 2)}\n`);
+          }
         }
       }
+    } else if (cfg !== null) {
+      warnings.push('.zcode/config.json 顶层不是对象，未改动');
+    }
+  }
+  const installedHosts = Array.isArray(m?.hosts) ? m.hosts.map((id) => getHost(id)).filter(Boolean) : [];
+  const stripConfigFile = (relPath, label, transform) => {
+    const file = path.join(target, ...relPath.split('/'));
+    if (!exists(file)) return;
+    const cfg = readJsonSafe(file);
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+      warnings.push(`${relPath} 不是合法 JSON 对象，未改动`);
+      return;
+    }
+    const res = transform(cfg);
+    if (!res.ok) {
+      warnings.push(`${relPath} 结构不符（${res.error}），未改动`);
+      return;
+    }
+    if (!res.changed) return;
+    const empty = res.empty;
+    if (empty && created.has(relPath)) {
+      actions.push(`remove ${relPath}（仅含 Trail 条目，文件由 Trail 创建）`);
+      if (!dryRun) {
+        backupFile(target, file, 'uninstall');
+        fs.unlinkSync(file);
+        pruneEmptyDirs(target, path.dirname(file));
+      }
+    } else {
+      actions.push(`remove ${relPath} 里的 Trail ${label}`);
+      if (!dryRun) {
+        backupFile(target, file, 'uninstall');
+        writeTextAtomic(file, `${JSON.stringify(res.cfg, null, 2)}\n`);
+      }
+    }
+  };
+  for (const host of installedHosts) {
+    if (host.id === 'zcode' || host.hook.kind === 'none') continue;
+    if (host.hook.kind === 'json') {
+      const addedEvents = Array.isArray(m?.hookAddedEvents?.[host.hook.config]) ? m.hookAddedEvents[host.hook.config] : null;
+      const addedVersion = m?.hookAddedVersion?.[host.hook.config] === true;
+      const baselineMap = m?.hookHadHooksKey;
+      const hasBaseline =
+        baselineMap &&
+        typeof baselineMap === 'object' &&
+        !Array.isArray(baselineMap) &&
+        Object.prototype.hasOwnProperty.call(baselineMap, host.hook.config);
+      const hadHooksKey = hasBaseline ? baselineMap[host.hook.config] === true : null;
+      stripConfigFile(host.hook.config, `${host.name} hooks`, (cfg) =>
+        stripJsonHostConfig(cfg, host, { addedEvents, addedVersion, hadHooksKey }),
+      );
+    } else if (host.hook.kind === 'extension' && host.hook.settings) {
+      stripConfigFile(host.hook.settings, `${host.name} 扩展注册`, (cfg) =>
+        stripPiSettings(cfg, { keepEmptyExtensions: m?.piExtensionsExisted === true }),
+      );
+    } else if (host.hook.kind === 'plugin' && host.hook.package && m?.opencodeTypeAdded === true) {
+      const typeBaseline = typeof m.opencodeTypeBaseline === 'string' ? m.opencodeTypeBaseline : 'absent';
+      stripConfigFile(host.hook.package, `${host.name} package type`, (cfg) =>
+        stripOpenCodePackage(cfg, { addedType: true, typeBaseline }),
+      );
     }
   }
   if (exists(manifestFile) && !dryRun) fs.unlinkSync(manifestFile);
   console.log(`Trail uninstall · ${target}${dryRun ? '（dry-run）' : ''}`);
   if (actions.length === 0) console.log('  没有可卸载的受管内容。');
   for (const a of actions) console.log(`  - ${a}`);
+  for (const w of warnings) console.log(`  ! ${w}`);
   console.log('  保留：.trail/ 下的 tasks / archive / journal / voice.md / voice-examples.md / INDEX.md / config.json / NOW.md 等用户数据；不会删除记录。');
   return 0;
 }
 
 async function runInit(flags, positionals) {
   const pos = [...positionals];
-  if (flags.dsh && flags.zcode) fail('--dsh 与 --zcode 不能同时用。');
-  let host = flags.dsh ? 'dsh' : flags.zcode ? 'zcode' : null;
-  if (!host && pos[0] && ['dsh', 'zcode'].includes(String(pos[0]).toLowerCase())) {
-    host = String(pos.shift()).toLowerCase();
+  const legacyHosts = [];
+  if (flags.dsh) legacyHosts.push('dsh');
+  if (flags.zcode) legacyHosts.push('zcode');
+  let positionalLegacy = '';
+  if (pos[0] && ['dsh', 'zcode'].includes(String(pos[0]).toLowerCase())) {
+    positionalLegacy = String(pos.shift()).toLowerCase();
+    legacyHosts.push(positionalLegacy);
   }
   if (pos.length > 0 && !flags.target) flags.target = pos.shift();
   if (pos.length > 0) fail(`多余参数：${pos.join(' ')}`);
-  if (host === 'dsh' && flags['with-zcode-hooks']) fail('--dsh 与 --with-zcode-hooks 不能同时用。');
-  if (host === 'zcode' && flags['no-zcode-hooks']) fail('--zcode 与 --no-zcode-hooks 不能同时用。');
+  if (flags['no-hooks'] && flags['with-zcode-hooks']) fail('--no-hooks 与 --with-zcode-hooks 不能同时用。');
   if (flags['import-trellis'] && flags['no-import-trellis']) fail('--import-trellis 与 --no-import-trellis 不能同时用。');
   if (flags['keep-trellis'] && (flags['import-trellis'] || flags['no-import-trellis'])) fail('--keep-trellis 不能与 --import-trellis / --no-import-trellis 同时用。');
+  const explicitNewHostsRaw = Array.isArray(flags.host) ? flags.host : flags.host !== undefined ? [flags.host] : [];
+  const hostList = normalizeHostList([
+    ...explicitNewHostsRaw,
+    ...legacyHosts,
+  ]);
+  const legacyZcode = Boolean(flags.zcode) || positionalLegacy === 'zcode';
+  const legacyDsh = Boolean(flags.dsh) || positionalLegacy === 'dsh';
+  const newHostsIncludeZcode = normalizeHostList(explicitNewHostsRaw).includes('zcode');
+  const forceZcodeMerge = legacyZcode && !flags['no-zcode-hooks'] && !flags['no-hooks'];
+  const forceSkipZcode = legacyDsh && !legacyZcode && !newHostsIncludeZcode;
   const target = prepareTarget(flags.target || process.cwd());
   const installFlags = {
     ...flags,
-    'no-zcode-hooks': Boolean(flags['no-zcode-hooks'] || host === 'dsh'),
-    'with-zcode-hooks': Boolean(flags['with-zcode-hooks'] || host === 'zcode'),
+    host: hostList,
+    'no-zcode-hooks': Boolean(flags['no-zcode-hooks'] || forceSkipZcode),
+    'with-zcode-hooks': Boolean(flags['with-zcode-hooks'] || forceZcodeMerge),
   };
   const dry = Boolean(flags['dry-run']);
   const detection = detectTrellis(target);
@@ -453,6 +769,8 @@ async function main(argv = process.argv.slice(2)) {
     uninstall: { type: 'boolean' },
     'with-zcode-hooks': { type: 'boolean' },
     'no-zcode-hooks': { type: 'boolean' },
+    'no-hooks': { type: 'boolean' },
+    host: { type: 'multi' },
     init: { type: 'boolean' },
     dsh: { type: 'boolean' },
     zcode: { type: 'boolean' },
@@ -481,18 +799,226 @@ async function main(argv = process.argv.slice(2)) {
   const target = prepareTarget(flags.target || positionals[0]);
   if (flags.check) return doCheck(target);
   if (flags.uninstall) return doUninstall(target, { dryRun: Boolean(flags['dry-run']), force: Boolean(flags.force) });
-  return doInstall(target, flags);
+  const rawNewHosts = Array.isArray(flags.host) ? flags.host : flags.host !== undefined ? [flags.host] : [];
+  const hostList = normalizeHostList([
+    ...rawNewHosts,
+    ...(flags.dsh ? ['dsh'] : []),
+    ...(flags.zcode ? ['zcode'] : []),
+  ]);
+  const forceZcodeMerge = Boolean(flags.zcode) && !flags['no-zcode-hooks'] && !flags['no-hooks'];
+  const forceSkipZcode = Boolean(flags.dsh) && !flags.zcode && !normalizeHostList(rawNewHosts).includes('zcode');
+  return doInstall(target, {
+    ...flags,
+    host: hostList,
+    'no-zcode-hooks': Boolean(flags['no-zcode-hooks'] || forceSkipZcode),
+    'with-zcode-hooks': Boolean(flags['with-zcode-hooks'] || forceZcodeMerge),
+  });
 }
 
 function doInstall(target, flags) {
   const dry = Boolean(flags['dry-run']);
   const force = Boolean(flags.force);
+  const noHooks = Boolean(flags['no-hooks']);
   if (flags['with-zcode-hooks'] && flags['no-zcode-hooks']) fail('--with-zcode-hooks 与 --no-zcode-hooks 不能同时用。');
+  if (noHooks && flags['with-zcode-hooks']) fail('--no-hooks 与 --with-zcode-hooks 不能同时用。');
   const manifestFile = path.join(target, '.trail', '.install-manifest.json');
   const prev = exists(manifestFile) ? readJsonSafe(manifestFile) : null;
   const prevFiles = prev?.files || {};
-  const managed = collectManaged();
-  const sameRoot = path.resolve(target).toLowerCase() === path.resolve(KIT).toLowerCase();
+  const explicitHosts = normalizeHostList(
+    Array.isArray(flags.host) ? flags.host : flags.host !== undefined ? [flags.host] : [],
+  );
+  const installHostIds =
+    prev === null
+      ? resolveInstalledHosts(null, explicitHosts)
+      : resolveInstalledHosts(prev.hosts === undefined ? undefined : prev.hosts, explicitHosts);
+  const createdConfigs = new Set(Array.isArray(prev?.createdConfigs) ? prev.createdConfigs : []);
+  const prevHookHosts = Array.isArray(prev?.hookHosts) ? prev.hookHosts : [];
+  const prevHookFiles = Array.isArray(prev?.hookFiles) ? prev.hookFiles : [];
+  const hookAddedEvents =
+    prev?.hookAddedEvents && typeof prev.hookAddedEvents === 'object' && !Array.isArray(prev.hookAddedEvents)
+      ? { ...prev.hookAddedEvents }
+      : {};
+  const hookAddedVersion =
+    prev?.hookAddedVersion && typeof prev.hookAddedVersion === 'object' && !Array.isArray(prev.hookAddedVersion)
+      ? { ...prev.hookAddedVersion }
+      : {};
+  const hookHadHooksKey =
+    prev?.hookHadHooksKey && typeof prev.hookHadHooksKey === 'object' && !Array.isArray(prev.hookHadHooksKey)
+      ? { ...prev.hookHadHooksKey }
+      : {};
+  let piExtensionsExisted =
+    prev && typeof prev.piExtensionsExisted === 'boolean' ? prev.piExtensionsExisted : null;
+  let opencodeTypeAdded = prev?.opencodeTypeAdded === true;
+  let opencodeTypeBaseline =
+    prev?.opencodeTypeAdded === true
+      ? typeof prev.opencodeTypeBaseline === 'string'
+        ? prev.opencodeTypeBaseline
+        : 'absent'
+      : null;
+  let zcodeHooksBaseline =
+    prev?.zcodeHooksBaseline && typeof prev.zcodeHooksBaseline === 'object' && !Array.isArray(prev.zcodeHooksBaseline)
+      ? { ...prev.zcodeHooksBaseline }
+      : null;
+  const hookPlans = [];
+  const newlyHookHosts = [];
+  const skipHookFiles = [];
+  const conflictHookHosts = [];
+  const hostOutput = [];
+
+  // 预检各宿主 hook 配置文件：非法 JSON/结构不符就跳过该宿主 hook 并警告，不破坏原文件；基础安装继续。
+  for (const id of installHostIds) {
+    const host = getHost(id);
+    if (!host) continue;
+    const hook = host.hook;
+    if (hook.kind === 'none') {
+      hostOutput.push({ host, status: 'none', note: '' });
+      continue;
+    }
+    if (hook.kind === 'zcode') continue;
+    if (noHooks) {
+      hookPlans.push({ host, kind: hook.kind, status: 'disabled', note: '--no-hooks：跳过 hook 安装/注册；已有 Trail 注册保留' });
+      hostOutput.push({ host, status: 'disabled', note: '--no-hooks 跳过' });
+      continue;
+    }
+    if (ASSET_KINDS.has(hook.kind) && wouldHookAssetConflict(target, host, prevFiles, force)) {
+      conflictHookHosts.push(host.id);
+      const note = `${hook.file} 与现有用户文件冲突，跳过 ${host.name} hook 注册/设置修改并保留用户文件（确认覆盖用 --force）`;
+      hostOutput.push({ host, status: 'conflict', note });
+      continue;
+    }
+    if (hook.kind === 'json') {
+      const relPath = hook.config;
+      const file = path.join(target, ...relPath.split('/'));
+      const raw = exists(file) ? readText(file) : null;
+      let cfg = {};
+      if (raw !== null) {
+        try {
+          cfg = JSON.parse(raw);
+        } catch {
+          const note = `${relPath} 不是合法 JSON，跳过 ${host.name} hook（未改动文件）`;
+          hookPlans.push({ host, kind: 'json', status: 'warn', note });
+          hostOutput.push({ host, status: 'warn', note });
+          continue;
+        }
+      }
+      const res = ensureJsonHostConfig(cfg, host);
+      if (!res.ok) {
+        const note = `${relPath} 结构不符（${res.error}），跳过 ${host.name} hook（未改动文件）`;
+        hookPlans.push({ host, kind: 'json', status: 'warn', note });
+        hostOutput.push({ host, status: 'warn', note });
+        continue;
+      }
+      const status = res.changed ? (raw === null ? 'created' : 'merged') : 'already';
+      hookPlans.push({
+        host,
+        kind: 'json',
+        status,
+        file,
+        relPath,
+        raw,
+        next: res.cfg,
+        changed: res.changed,
+        addedEvents: res.addedEvents || [],
+        addedVersion: res.addedVersion === true,
+        hadHooksKey: res.hadHooksKey === true,
+      });
+      newlyHookHosts.push(host.id);
+      hostOutput.push({ host, status, note: '' });
+      continue;
+    }
+    if (hook.kind === 'extension') {
+      if (hook.settings) {
+        const relPath = hook.settings;
+        const file = path.join(target, ...relPath.split('/'));
+        const raw = exists(file) ? readText(file) : null;
+        let cfg = {};
+        let invalid = false;
+        if (raw !== null) {
+          try {
+            cfg = JSON.parse(raw);
+          } catch {
+            invalid = true;
+          }
+        }
+        const res = invalid ? { ok: false, error: '不是合法 JSON' } : ensurePiSettings(cfg);
+        if (!res.ok) {
+          const note = invalid
+            ? `${relPath} 不是合法 JSON，跳过 ${host.name} hook 与扩展注册（未改动文件）`
+            : `${relPath} 结构不符（${res.error}），跳过 ${host.name} hook 与扩展注册（未改动文件）`;
+          hookPlans.push({ host, kind: 'extension', status: 'warn', note });
+          hostOutput.push({ host, status: 'warn', note });
+          skipHookFiles.push(host.id);
+          continue;
+        }
+        const status = res.changed ? (raw === null ? 'created' : 'merged') : 'already';
+        hookPlans.push({
+          host,
+          kind: 'pi-settings',
+          status,
+          file,
+          relPath,
+          raw,
+          next: res.cfg,
+          changed: res.changed,
+          extensionsExisted: res.extensionsExisted,
+        });
+        if (
+          piExtensionsExisted === null ||
+          (piExtensionsExisted === false && !prevHookHosts.includes('pi') && !prevHookFiles.includes(host.hook.file))
+        ) {
+          piExtensionsExisted = Boolean(res.extensionsExisted);
+        }
+        newlyHookHosts.push(host.id);
+        hostOutput.push({ host, status, note: '' });
+      } else {
+        hookPlans.push({ host, kind: 'extension-file', status: 'created', note: '' });
+        newlyHookHosts.push(host.id);
+        hostOutput.push({ host, status: 'created', note: '扩展自动发现' });
+      }
+      continue;
+    }
+    if (hook.kind === 'plugin') {
+      const relPath = hook.package || '.opencode/package.json';
+      const file = path.join(target, ...relPath.split('/'));
+      const raw = exists(file) ? readText(file) : null;
+      let cfg = {};
+      let invalid = false;
+      if (raw !== null) {
+        try {
+          cfg = JSON.parse(raw);
+        } catch {
+          invalid = true;
+        }
+      }
+      const res = invalid ? { ok: false, error: '不是合法 JSON' } : ensureOpenCodePackage(cfg);
+      if (!res.ok) {
+        const note = invalid
+          ? `${relPath} 不是合法 JSON，跳过 ${host.name} V2 插件（未改动文件）`
+          : `${relPath} 结构不符（${res.error}），跳过 ${host.name} V2 插件（未改动文件）`;
+        hookPlans.push({ host, kind: 'plugin', status: 'warn', note });
+        hostOutput.push({ host, status: 'warn', note });
+        skipHookFiles.push(host.id);
+        continue;
+      }
+      const status = res.changed ? (raw === null ? 'created' : 'merged') : 'already';
+      hookPlans.push({
+        host,
+        kind: 'opencode-package',
+        status,
+        file,
+        relPath,
+        raw,
+        next: res.cfg,
+        changed: res.changed,
+        addedType: res.addedType,
+        typeBaseline: res.typeBaseline,
+      });
+      newlyHookHosts.push(host.id);
+      hostOutput.push({ host, status, note: 'V2 插件' });
+    }
+  }
+
+  const managed = collectManaged(installHostIds, { hooks: !noHooks, skipHookFiles });
   const actions = [];
   const files = {};
   let conflicts = 0;
@@ -531,6 +1057,28 @@ function doInstall(target, flags) {
       conflicts += 1;
       actions.push({ rel: f.rel, action: 'conflict' });
     }
+  }
+
+  // hook/插件/扩展文件是受管文件；重装时 --no-hooks 不删除已有文件，但仍保留在 manifest 里供 --uninstall 清理。
+  const generatedHookFiles = [];
+  for (const id of installHostIds) {
+    const h = getHost(id);
+    if (
+      h &&
+      ASSET_KINDS.has(h.hook.kind) &&
+      !noHooks &&
+      !skipHookFiles.includes(id) &&
+      !conflictHookHosts.includes(id) &&
+      h.hook.file
+    ) {
+      generatedHookFiles.push(h.hook.file);
+    }
+  }
+  const hookFiles = [
+    ...new Set([...prevHookFiles.filter((p) => prevFiles[p] !== undefined), ...generatedHookFiles]),
+  ];
+  for (const relPath of hookFiles) {
+    if (files[relPath] === undefined && prevFiles[relPath] !== undefined) files[relPath] = prevFiles[relPath];
   }
 
   // 用户文件：只在缺失时创建；存在则保留
@@ -601,22 +1149,56 @@ function doInstall(target, flags) {
     writeTextAtomic(agentsFile, agentsPlan.content);
   }
 
+  // 新宿主 hook 配置（JSON 宿主、Pi settings、OpenCode package.json）
+  for (const plan of hookPlans) {
+    if (dry) continue;
+    if (plan.changed) {
+      if (plan.raw !== null) backupFile(target, plan.file, 'install');
+      writeTextAtomic(plan.file, `${JSON.stringify(plan.next, null, 2)}\n`);
+      if (plan.raw === null) createdConfigs.add(plan.relPath);
+      if (plan.kind === 'opencode-package' && plan.addedType) {
+        opencodeTypeAdded = true;
+        if (!opencodeTypeBaseline) opencodeTypeBaseline = plan.typeBaseline || 'absent';
+      }
+    }
+    if (plan.kind === 'json' && Array.isArray(plan.addedEvents)) {
+      const before = Array.isArray(hookAddedEvents[plan.relPath]) ? hookAddedEvents[plan.relPath] : [];
+      hookAddedEvents[plan.relPath] = [...new Set([...before, ...plan.addedEvents])];
+      if (plan.addedVersion) hookAddedVersion[plan.relPath] = true;
+      if (typeof plan.hadHooksKey === 'boolean' && !Object.prototype.hasOwnProperty.call(hookHadHooksKey, plan.relPath)) {
+        hookHadHooksKey[plan.relPath] = plan.hadHooksKey;
+      }
+    }
+  }
+
   // ZCode hooks
   let hooksStatus = 'none';
   let hooksNote = '';
+  let zcodeHooksReady = false;
+  const zcodeSelected = installHostIds.includes('zcode');
   const zcFile = path.join(target, '.zcode', 'config.json');
-  if (flags['no-zcode-hooks']) {
+  if (!zcodeSelected) {
+    hooksStatus = 'not-installed';
+    hooksNote = '未选择 zcode；不写 .zcode 文件';
+  } else if (noHooks) {
     hooksStatus = 'disabled';
-    hooksNote = '--no-zcode-hooks：未写入 hooks（DSH 不受影响）';
+    hooksNote = '--no-hooks：未写入 hooks（已有 Trail 注册保留）';
+  } else if (flags['no-zcode-hooks']) {
+    hooksStatus = 'disabled';
+    hooksNote = '--no-zcode-hooks：未写入 hooks（其它宿主不受影响）';
   } else {
     const zcBeforeRaw = exists(zcFile) ? readText(zcFile) : null;
     let cfg = zcBeforeRaw ? readJsonSafe(zcFile) : {};
+    let baselineCandidate = null;
     if (cfg === null) {
       hooksStatus = 'warn';
       hooksNote = '.zcode/config.json 不是合法 JSON，未改动 hooks';
     } else {
       const trailConfigured = JSON.stringify(cfg?.hooks?.events || {}).includes('zcode-hook.mjs');
       const other = hasNonTrailHooks(cfg);
+      if (!zcodeHooksBaseline && !trailConfigured) {
+        baselineCandidate = captureZcodeHooksBaseline(zcBeforeRaw, cfg);
+      }
       if (trailConfigured && !other) {
         hooksStatus = 'already';
         hooksNote = 'Trail hooks 已存在';
@@ -637,20 +1219,42 @@ function doInstall(target, flags) {
         if (!dry) {
           if (zcBeforeRaw !== null) backupFile(target, zcFile, 'install');
           writeTextAtomic(zcFile, `${JSON.stringify(next, null, 2)}\n`);
+          if (zcBeforeRaw === null) createdConfigs.add('.zcode/config.json');
         }
         hooksStatus = zcBeforeRaw === null ? 'created' : 'merged';
         hooksNote = other ? '已合并进已有 hooks（--with-zcode-hooks）' : '已写入 SessionStart + UserPromptSubmit';
       }
     }
+    zcodeHooksReady = ['created', 'already', 'updated', 'merged'].includes(hooksStatus);
+    if (zcodeHooksReady && !zcodeHooksBaseline && baselineCandidate) zcodeHooksBaseline = baselineCandidate;
   }
 
   // manifest
+  const hookHosts = [
+    ...new Set([
+      ...prevHookHosts,
+      ...newlyHookHosts,
+      ...(zcodeHooksReady || (prev?.zcodeHooks === true && zcodeSelected) ? ['zcode'] : []),
+    ]),
+  ];
+  const piRegistered = hookHosts.includes('pi');
   const manifest = {
     tool: 'trail',
     kitVersion: kitVersion(),
     files,
     zcodeHooks: ['created', 'already', 'updated', 'merged'].includes(hooksStatus),
     userFiles: userFiles.map((u) => u.rel),
+    hosts: installHostIds,
+    hookHosts,
+    hookFiles,
+    hookAddedEvents,
+    hookAddedVersion,
+    hookHadHooksKey,
+    piExtensionsExisted: piRegistered && typeof piExtensionsExisted === 'boolean' ? piExtensionsExisted : null,
+    createdConfigs: [...createdConfigs],
+    opencodeTypeAdded,
+    opencodeTypeBaseline,
+    zcodeHooksBaseline,
   };
   if (!dry) writeTextAtomic(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
 
@@ -665,6 +1269,20 @@ function doInstall(target, flags) {
   if (nowTrackedNote) console.log(`  NOW.md 迁移：${nowTrackedNote}`);
   console.log(`  AGENTS.md：${agentsAction === 'create' ? '创建并写入 Trail 路由块' : agentsAction === 'append' ? '追加 Trail 路由块（保留原有内容）' : agentsAction === 'update' ? '更新 Trail 路由块（保留块外内容）' : 'Trail 路由块无变化'}`);
   console.log(`  ZCode hooks：${hooksStatus}${hooksNote ? ` — ${hooksNote}` : ''}`);
+  for (const ho of hostOutput) {
+    const h = ho.host;
+    if (ho.status === 'none') {
+      console.log(`  ${h.name}：无项目级 hook（基础支持：共享技能 + AGENTS.md 路由）`);
+    } else if (ho.status === 'warn') {
+      console.log(`  ${h.name} hooks：warn — ${ho.note}`);
+    } else if (ho.status === 'disabled') {
+      console.log(`  ${h.name} hooks：disabled — ${ho.note}`);
+    } else if (ho.status === 'conflict') {
+      console.log(`  ${h.name} hooks：conflict — ${ho.note}`);
+    } else {
+      console.log(`  ${h.name} hooks：${ho.status} — ${hookEventsLabel(h)}；${hookTrustHint(h)}`);
+    }
+  }
   if (conflicts > 0) {
     console.log('');
     console.log(`! ${conflicts} 个受管文件与目标现有文件不同且没有可升级依据（用户可能改过），已保留目标文件：`);
@@ -677,7 +1295,7 @@ function doInstall(target, flags) {
   console.log('  0) 首次安装：先 git add -A && git commit -m "chore: install trail"（否则 trail new 会因脏工作区拒绝；--worktree 也需 HEAD 含 .trail）。');
   console.log('  1) 运行 node .trail/trail.mjs doctor 自检（在目标项目根）。');
   console.log('  2) 检查 .trail/config.json 的 checks（默认空数组，手动配置检查命令后 trail verify 会运行它们）。');
-  console.log('  3) DSH：新开会话；ZCode：在 设置 → 钩子 信任本工作区 hooks（一次），或直接用 /trail-* 命令。');
+  console.log('  3) 自动 hook 已写入对应宿主配置；按 doctor 提示在宿主里审阅/信任或启用（安装器不改用户主目录，详见 README）。');
   console.log('  4) 新需求说「用 trail-think 整理需求」，或 /trail-think；小修直接改完 trail close --quick ...。');
   if (counts.self) console.log(`  （其中 ${counts.self} 个文件是 kit 自身，无需复制，已登记到 manifest。）`);
   return conflicts > 0 && !dry ? 1 : 0;

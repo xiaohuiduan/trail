@@ -125,7 +125,7 @@ test('安装、doctor、CLI 入口与幂等重装', () => {
     const agents = read(repo, 'AGENTS.md');
     assert.match(agents, /<!-- TRAIL:START -->/);
     assert.match(agents, /<!-- TRAIL:END -->/);
-    assert.match(agents, /需要上次任务上下文且本轮无续接卡（DSH 无文本钩子或卡片被截断）才运行 `node \.trail\/trail\.mjs resume`（只读）/);
+    assert.match(agents, /需要上次任务上下文且本轮无续接卡（宿主无输出 hook 或卡片被截断）才运行 `node \.trail\/trail\.mjs resume`（只读）/);
     // 未提交时，分支也能正确显示
     r = runTrail(repo, ['doctor']);
     assert.equal(r.status, 0, r.stdout + r.stderr);

@@ -67,12 +67,52 @@ test('会话身份：优先级、匿名键、空值与原始 ID 不落盘', () =
   assert.equal(zcode.key, sessionKey('zcode-raw'));
 
   const claudeCode = resolveSession({ CLAUDE_CODE_SESSION_ID: 'claude-code-raw', CLAUDE_SESSION_ID: 'claude-raw' });
-  assert.equal(claudeCode.host, 'zcode');
+  assert.equal(claudeCode.host, 'claude');
   assert.equal(claudeCode.key, sessionKey('claude-code-raw'));
 
   const claude = resolveSession({ CLAUDE_SESSION_ID: 'claude-raw' });
-  assert.equal(claude.host, 'zcode');
+  assert.equal(claude.host, 'claude');
   assert.equal(claude.key, sessionKey('claude-raw'));
+
+  // 新增 CODEX_THREAD_ID：优先于所有 Claude 兼容变量；ZCode 变量存在时仍识别为 zcode。
+  const codex = resolveSession({
+    CODEX_THREAD_ID: 'codex-raw',
+    CLAUDE_CODE_SESSION_ID: 'claude-code-raw',
+    CLAUDE_SESSION_ID: 'claude-raw',
+  });
+  assert.equal(codex.host, 'codex');
+  assert.equal(codex.key, sessionKey('codex-raw'));
+  const codexOverClaude = resolveSession({ CODEX_THREAD_ID: 'codex-raw', CLAUDE_SESSION_ID: 'claude-raw' });
+  assert.equal(codexOverClaude.host, 'codex');
+  const zcodeOverCodex = resolveSession({ ZCODE_SESSION_ID: 'zcode-raw', CODEX_THREAD_ID: 'codex-raw' });
+  assert.equal(zcodeOverCodex.host, 'zcode');
+  assert.equal(zcodeOverCodex.key, sessionKey('zcode-raw'));
+
+  // 完整优先级链：TRAIL > DSH > ZCODE > CODEX > CLAUDE_CODE > CLAUDE。
+  const all = {
+    TRAIL_SESSION_ID: 'explicit-raw',
+    DSH_SESSION_ID: 'dsh-raw',
+    ZCODE_SESSION_ID: 'zcode-raw',
+    CODEX_THREAD_ID: 'codex-raw',
+    CLAUDE_CODE_SESSION_ID: 'claude-code-raw',
+    CLAUDE_SESSION_ID: 'claude-raw',
+  };
+  const order = [
+    ['TRAIL_SESSION_ID', 'explicit'],
+    ['DSH_SESSION_ID', 'dsh'],
+    ['ZCODE_SESSION_ID', 'zcode'],
+    ['CODEX_THREAD_ID', 'codex'],
+    ['CLAUDE_CODE_SESSION_ID', 'claude'],
+    ['CLAUDE_SESSION_ID', 'claude'],
+  ];
+  for (let i = 0; i < order.length; i += 1) {
+    const [key, host] = order[i];
+    const env = Object.fromEntries(order.slice(i).map(([k, h]) => [k, all[k]]));
+    const s = resolveSession(env);
+    assert.equal(s.host, host, `第 ${i + 1} 优先级应为 ${key}`);
+    assert.equal(s.key, sessionKey(all[key]));
+  }
+  assert.equal(resolveSession({ CODEX_THREAD_ID: '   ' }), null);
 
   // 相同原始 ID 在不同宿主变量/CLI 与 Hook 环境下得到同一个键；不同原始 ID 得到不同键。
   assert.equal(
@@ -83,6 +123,34 @@ test('会话身份：优先级、匿名键、空值与原始 ID 不落盘', () =
 
   // 空白覆盖不抢优先级：TRAIL_SESSION_ID 只有空白时继续看 DSH。
   assert.equal(resolveSession({ TRAIL_SESSION_ID: '   ', DSH_SESSION_ID: 'dsh-raw' }).host, 'dsh');
+});
+
+test('会话身份：ZCode 同时带 Claude 兼容变量仍为 zcode；旧 owner 文件仅按 session 键生效', () => {
+  const z = resolveSession({ ZCODE_SESSION_ID: 'same-raw-zcode', CLAUDE_SESSION_ID: 'same-raw-zcode' });
+  assert.equal(z.host, 'zcode');
+  const claudeOnly = resolveSession({ CLAUDE_SESSION_ID: 'same-raw-zcode' });
+  assert.equal(claudeOnly.host, 'claude');
+  assert.equal(claudeOnly.key, z.key, '同一原始值只比较哈希键，宿主标签不改变键');
+
+  const root = tempRoot();
+  try {
+    // 旧版把 Claude 兼容变量记成 host: zcode 的 owner 文件仍按 session 哈希识别为本会话。
+    writeOwner(root, 'legacy-claude-owner', {
+      version: 1,
+      session: claudeOnly.key,
+      host: 'zcode',
+      claimedAt: '2026-12-27T00:00:00+08:00',
+    });
+    const info = readOwner(root, 'legacy-claude-owner');
+    assert.equal(info.state, 'owned');
+    assert.equal(ownerLabel(info, claudeOnly), '本会话');
+    assert.equal(ownerAllowsWrite(info, claudeOnly), true);
+    const otherZcode = resolveSession({ ZCODE_SESSION_ID: 'other-zcode-raw' });
+    assert.equal(ownerLabel(info, otherZcode), '其他会话 zcode:' + claudeOnly.key.slice(0, 8));
+    assert.equal(ownerAllowsWrite(info, otherZcode), false);
+  } finally {
+    rmTree(root);
+  }
 });
 
 test('归属文件：读写、损坏、独占创建、自动认领与接管', () => {

@@ -20,10 +20,12 @@ function helpText() {
 用法：trail <命令> [参数]
 
 初始化（全局命令）：
-  trail init [dsh|zcode] [--dsh|--zcode] [--target <目录>]
+  trail init [--host <id>[,<id>...]]... [dsh|zcode] [--dsh|--zcode] [--target <目录>]
              [--import-trellis | --no-import-trellis] [--keep-trellis] [--bak-dir <目录>]
-             [--dry-run] [--force] [--with-zcode-hooks | --no-zcode-hooks]
+             [--no-hooks] [--dry-run] [--force] [--with-zcode-hooks | --no-zcode-hooks]
       在目标项目安装 Trail；默认目标为当前 git 仓库根（或 --target）。
+      --host 选择宿主（可重复或逗号分隔，支持别名；首次未指定 = dsh + zcode；已安装宿主追加不删除，
+      完整宿主清单/自动 hook 信任步骤见 README 与 node install.mjs --help）。
       检测到 Trellis 时：终端会询问是否导入；非交互环境需显式给 --import-trellis / --no-import-trellis。
       迁移会把 .trellis 与 Trellis 的 skills/agents/commands/hooks 移到 bak/trellis-<时间戳>/，
       不删除、可恢复；导入会把 md/txt 原样复制，并把 task.json / check.jsonl / implement.jsonl
@@ -39,6 +41,7 @@ function helpText() {
   trail --help | -h | help  本帮助
 
 示例：
+  trail init --host claude --host codex
   trail init --dsh
   trail --init dsh --import-trellis
   trail new add-tag-filter --title "加标签筛选"

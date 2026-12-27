@@ -5,17 +5,17 @@ description: "用户说继续、接着做、推进下一步，或用 /trail-cont
 
 # Trail Continue：主 agent 按判定编排下一步
 
-触发：显式 `/trail-continue`（ZCode 同名命令），或有活跃任务且用户说「继续 / 接着做 / 推进下一步」。无活跃任务按 `idle` 停下，不接管普通请求、不新建任务；要开任务走 `trail-think`。
+触发：显式 `/trail-continue`（或宿主对应入口），或有活跃任务且用户说「继续 / 接着做 / 推进下一步」。无活跃任务按 `idle` 停下，不接管普通请求、不新建任务；要开任务走 `trail-think`。
 
 ## 入口
 
 - 本轮面包屑有「建议：动作（是否需要人）：原因」且此后没有新的写盘/阶段操作 → 直接用，不重复运行 `next`。
-- 没有当轮面包屑（DSH 无文件式 hook）、被截断，或刚完成写盘/交接 → 运行 `node .trail/trail.mjs next`（只读）取判定；不凭聊天或手写备注路由。
+- 没有当轮面包屑（宿主无输出 hook）、被截断，或刚完成写盘/交接 → 运行 `node .trail/trail.mjs next`（只读）取判定；不凭聊天或手写备注路由。
 - 每次 worker 返回或阶段交接后重新运行 `next`；一次调用推进到下一个需要人的门。
 
 ## 派发与执行
 
-有子代理能力时，主 agent 只读 `trail-think`/`trail-continue`/`trail-finish`；build/check/review 由 worker 读技能执行，主 agent 不加载、不实现、不改写报告，也不把自述当已验证；worker 不再派生。DSH 用 `subagent`（不用 `subagent_fork`）；ZCode 用 `trail-builder`/`trail-checker`/`trail-reviewer`。
+有子代理能力时，主 agent 只读 `trail-think`/`trail-continue`/`trail-finish`；build/check/review 由 worker 读技能执行，主 agent 不加载、不实现、不改写报告，也不把自述当已验证；worker 不再派生。按宿主能力派发，例如 DSH 用 `subagent`（不用 `subagent_fork`）；ZCode 用 `trail-builder`/`trail-checker`/`trail-reviewer`。
 
 | next 动作 | 派给谁 | 只传 | 收回 |
 |---|---|---|---|

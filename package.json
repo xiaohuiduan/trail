@@ -21,6 +21,8 @@
   "files": [
     ".trail/trail.mjs",
     ".trail/zcode-hook.mjs",
+    ".trail/hooks/",
+    ".trail/hook-templates/",
     ".trail/.gitignore",
     ".trail/.gitattributes",
     ".trail/lib/",

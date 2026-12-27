@@ -6,7 +6,7 @@ Trail 是一套仓库内、可续接的个人 AI 编码工作流：**一页 brie
 
 - **过程有记录，但不靠模型自觉。** 决策/坑当场写进 `decisions.md` / `pitfalls.md`；验证由 `trail verify` 生成带 Run 编号、退出码、日志 SHA-256、尾部摘要、代码指纹与范围摘要的回执；`trail close` 用硬门校验批准、检查与评审是否仍对应当前这次任务，而不只是「文件里有记录」。
 - **小事不烦你，大事不糊弄。** Quick 只写 journal；Standard 用 brief + 证据 + 检查报告；Deep 另加 design/plan、独立评审与回滚计划。
-- **新会话接得上。** `trail resume` 只读生成续接卡：上次目标、机器建议、关键决策、已知坑、证据是否过期、上次提交；续接时由 `trail-continue` 按当轮面包屑或只读 `trail next` 的判定派发/执行下一步（有子代理时主 agent 只读 think/continue/finish）。ZCode 可在 SessionStart 注入；DSH 通过根 `AGENTS.md` 路由和 `/trail-resume` 复述、`/trail-continue` 续接。
+- **新会话接得上。** `trail resume` 只读生成续接卡：上次目标、机器建议、关键决策、已知坑、证据是否过期、上次提交；续接时由 `trail-continue` 按当轮面包屑或只读 `trail next` 的判定派发/执行下一步（有子代理时主 agent 只读 think/continue/finish）。有项目级输出 hook 的宿主可在 SessionStart / 每次启动自动注入续接卡与面包屑；没有输出 hook 或未启用时，用根 `AGENTS.md` 路由和技能/命令（如 `/trail-resume`、`/trail-continue`）复述与续接。
 - **多会话并行。** 并发单位是一个 Git 工作区：一个工作区最多一个活跃任务，多个 worktree 可并行；已识别会话的归属匿名登记、不写进提交，收尾后按普通 Git 合并，再用 `trail cleanup` 安全清理已合并且无残留的 Trail worktree。
 - **轻量、可搬、可退出。** 零运行时依赖的 Node CLI + Markdown + Git；10 个共享技能；旧 `.trellis/` 记录可共存，也可在 `trail init` 时备份后停用（不删除、可恢复）。
 
@@ -21,19 +21,56 @@ trail --version
 
 # 在目标 Git 仓库根目录初始化
 cd <你的项目>
-trail init --dsh                # DSH；ZCode 用 trail init --zcode
+trail init --host claude --host codex   # 任选宿主；首次无 --host 默认 dsh + zcode
 git add -A && git commit -m "chore: install trail"
 
 # 自检
 trail doctor
 ```
 
-- `trail init` 会安装 `.trail/` 运行时与模板、`.agents/skills/trail-*`、10 个技能、`.zcode/commands/trail-*.md` 与三个 ZCode 子代理定义（`trail-builder` / `trail-checker` / `trail-reviewer`）。
-- `--dsh` 不写 ZCode hooks；`--zcode` 写入 SessionStart / UserPromptSubmit hooks。ZCode 工作区 hooks 需要在「设置 → 钩子」手动信任一次。
+- `trail init` 会安装 `.trail/` 运行时与模板、共享的 10 个技能（`.agents/skills/trail-*`）；再按所选宿主安装：宿主技能目录（Claude Code / OpenCode / Trae / CodeBuddy / Qoder / MiniMax Code / OMP）、Claude 规则 `.claude/rules/trail.md`、自动 hook/插件/扩展，以及仅在选择 ZCode 时的 `.zcode/commands/trail-*.md` 与三个子代理定义（`trail-builder` / `trail-checker` / `trail-reviewer`）。
+- `--host <id>`（可重复/逗号分隔，支持别名）选择宿主；首次只装所选宿主，已安装宿主追加不删除；`--dsh` / `--zcode` 是旧别名（`--dsh` 仍不写 ZCode hooks）。`--no-hooks` 跳过全部自动 hook，`--no-zcode-hooks` 只跳过 ZCode；宿主清单、hook 事件与信任步骤见下方「支持的宿主与自动 hook」。
 - 安装器保留你的 `.trail/voice.md`、`.trail/voice-examples.md`、`.trail/INDEX.md`、`.trail/config.json` 与 `AGENTS.md` 块外内容；升级时只覆盖未被你改动过的受管文件。
 - 首次生成的 `.trail/config.json` 里 `checks` 是空数组：检查命令需手动配置，`trail init` 不会从 `package.json` 自动识别；已有配置保持原样。`trail new` 创建成功后会再警告一次空的 `checks`（不阻止创建），可先配置或临时用 `trail verify --cmd "..."`。
-- `--worktree` 是显式高级选项：工作区脏时默认先请用户 commit/stash（或显式 `--allow-dirty`）；`--worktree` 由 Trail 自己调用 Git 从 HEAD 在 `.trail/worktrees/<slug>/` 建独立 worktree/分支（不依赖宿主工具的 worktree 能力），之后要在该目录里工作，不会自动合并或清理。一个工作区一次只允许一个活跃任务；其他工作区有任务是正常并行状态。主根运行 `next` / `resume`、ZCode 钩子与 `NOW.md` 会发现所有已注册工作区（主工作树、`.trail/worktrees/*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录。同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令；合并后主工作树用 `trail cleanup` 安全清理已归档、干净、已合入的 Trail worktree。
+- `--worktree` 是显式高级选项：工作区脏时默认先请用户 commit/stash（或显式 `--allow-dirty`）；`--worktree` 由 Trail 自己调用 Git 从 HEAD 在 `.trail/worktrees/<slug>/` 建独立 worktree/分支（不依赖宿主工具的 worktree 能力），之后要在该目录里工作，不会自动合并或清理。一个工作区一次只允许一个活跃任务；其他工作区有任务是正常并行状态。主根运行 `next` / `resume`、自动 hook 与 `NOW.md` 会发现所有已注册工作区（主工作树、`.trail/worktrees/*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录。同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令；合并后主工作树用 `trail cleanup` 安全清理已归档、干净、已合入的 Trail worktree。
 - 开发本仓库时可在仓库根运行 `npm link`，随后用全局 `trail`；撤销用 `npm unlink -g @trail-workflow/trail`。也可以直接运行 `node .trail/trail.mjs <命令>`。
+
+### 支持的宿主与自动 hook
+
+共 12 个宿主。`--host <id>` 可重复或逗号分隔（支持别名）；共享 `.agents/skills/trail-*` 始终安装，再按所选宿主写专属文件。未选中的宿主不写专属文件或 hook。
+
+| 宿主（id / 别名） | 支持层级与技能 | 自动 hook（项目级） | 事件 | 需要你在宿主里完成 |
+|---|---|---|---|---|
+| DSH（`dsh`） | 基础：共享 `.agents/skills` + 根 `AGENTS.md` | 无项目级 hook | — | 无；新开会话 |
+| Kimi Code（`kimi`；别名 `kimi-code`、`kimicode`） | 基础：共享 `.agents/skills` + 根 `AGENTS.md`（hook 只在用户级配置，本次不写用户主目录） | 无项目级 hook | — | 无；需要自动 hook 时在 Kimi 用户级配置自行设置 |
+| ZCode（`zcode`；别名 `z-code`） | 共享技能 + `.zcode/commands/trail-*.md` + `.zcode/agents/trail-*.md`（`trail-builder` / `trail-checker` / `trail-reviewer`） | `.zcode/config.json`（现有实现不变） | SessionStart + UserPromptSubmit | 设置 → 钩子，信任本工作区 hooks |
+| Claude Code（`claude-code`；别名 `claude`、`claude_code`、`claudecode`） | `.claude/skills/trail-*` + `.claude/rules/trail.md`（`@../../AGENTS.md`）+ 共享技能 | `.claude/settings.json` | SessionStart（`startup\|resume\|clear\|compact`）+ UserPromptSubmit | 在 Claude Code 中审阅并信任本工作区 hooks（`/hooks` 或设置）；未信任前不会自动执行 |
+| Codex（`codex`；别名 `codex-cli`） | 基础：共享 `.agents/skills` + 根 `AGENTS.md` | `.codex/hooks.json` | SessionStart（`startup\|resume\|clear\|compact`）+ UserPromptSubmit | 在 Codex 中启用 hooks 功能并信任本工作区 hooks；未启用时按 `AGENTS.md` 与技能手动续接 |
+| Trae（`trae`；别名 `trae-ide`） | `.trae/skills/trail-*` + 共享技能 | `.trae/hooks.json`（写入 `version: 1`） | SessionStart + UserPromptSubmit（按 Trellis 约定；不同 Trae 版本可能只在新会话触发或需要版本支持） | 在 Trae 中启用并信任本工作区 hooks；未信任或版本不支持时按技能手动续接 |
+| CodeBuddy（`codebuddy`；别名 `code-buddy`） | `.codebuddy/skills/trail-*` + 共享技能 | `.codebuddy/settings.json` | SessionStart（`startup\|resume\|clear\|compact`）+ UserPromptSubmit | 在 CodeBuddy 中审阅并信任本工作区 hooks |
+| Qoder（`qoder`） | `.qoder/skills/trail-*` + 共享技能 | `.qoder/settings.json` | SessionStart（`startup\|clear\|compact`）+ UserPromptSubmit | 在 Qoder 中审阅并信任本工作区 hooks |
+| MiniMax Code（`minimax`；别名 `mcode`、`minimax-code`、`minimaxcode`） | `.minimax/skills/trail-*` + 共享技能 | `.minimax/hooks.json`（handler 名 `trail-session-start`，timeout 10 秒） | 仅 SessionStart | 在 MiniMax Code 的项目 hook 设置中审阅并启用 `trail-session-start`；从项目根启动 `mcode` |
+| Pi（`pi`；别名 `pi-cli`） | 基础：共享 `.agents/skills` + 根 `AGENTS.md` | 扩展 `.pi/extensions/trail/index.ts`，在 `.pi/settings.json` 的 `extensions` 注册 `./extensions/trail/index.ts` | `before_agent_start`：首次续接卡，后续面包屑；`session_start` / `session_compact` / `session_tree` / `session_switch` / `session_branch` / `session_clear` 重置首次状态 | 按 Pi 的扩展加载/信任提示确认该扩展 |
+| Oh My Pi（`omp`；别名 `oh-my-pi`、`ohmy-pi`） | `.omp/skills/trail-*` + 共享技能 | 扩展 `.omp/extensions/trail/index.ts`（宿主自动发现，无设置文件） | 同 Pi（`before_agent_start` + 上述重置事件） | 按 OMP 的扩展发现/确认提示确认扩展 |
+| OpenCode（`opencode`；别名 `open-code`） | `.opencode/skills/trail-*` + 共享技能 | V2 插件 `.opencode/plugins/trail/index.js`；`.opencode/package.json` 确保 `"type":"module"`（不添加 `@opencode-ai/plugin` 依赖） | 每个模型请求的 `context`：每个会话首次续接卡，后续面包屑 | OpenCode 自动加载 V2 插件；**只覆盖 V2 插件协议，不支持 V1 旧插件** |
+
+- **安装选择：** `trail init --host claude --host codex` 或 `--host claude,codex` 首次只装所选宿主；`--dsh` / `--zcode` 仍可用（等价于选择 `dsh` / `zcode`，显式指定时只装所选宿主专属文件；`--dsh` 仍不写 ZCode hooks）。无参数首次安装仍默认 `dsh` + `zcode`。已安装宿主可追加：运行 `--host <id>` 不删除已有技能/规则/hook；移除宿主用 `--uninstall` 后重装。`--no-hooks` 跳过全部自动 hook 安装（ZCode、6 个 JSON 宿主、Pi/OMP/OpenCode 扩展与插件、OpenCode package 修改都跳过；已有 Trail 注册不删除）；`--no-zcode-hooks` 只跳过 ZCode；`--with-zcode-hooks` 仍只控制是否合并已有非 Trail 的 ZCode hooks。宿主注册表在 `.trail/lib/hosts.mjs`。安装器不会修改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置，也不替你授予 hook 信任或启用开关。
+- **hook 行为：** `SessionStart` 仅在存在 Trail 历史时输出紧凑续接卡（≤2000 字；无活跃任务但有历史时给短空闲卡；无历史静默）；`UserPromptSubmit` / 后续请求输出面包屑；扩展/插件按会话首次/后续切分，并在会话切换/压缩/清空后重置。所有 hook 只读、异常静默退出 0、不写任务/证据/owner/NOW/journal，不解析子代理或聊天历史，也不把其他会话的任务当本会话当前任务。JSON 宿主统一输出 `{ "hookSpecificOutput": { "hookEventName", "additionalContext" } }`；Pi/OMP/OpenCode 注入纯文本 `<trail-context>…</trail-context>` 并替换旧 Trail 块。
+- **配置合并与卸载：** JSON 宿主（Claude Code / Codex / Trae / CodeBuddy / Qoder / MiniMax Code）只向目标事件追加 Trail 条目，保留用户其它键、hooks、matcher、权限与空数组；重复安装不重复注册；非法 JSON/结构不符/版本冲突时跳过该宿主 hook 并在安装输出警告，不破坏原文件（基础安装继续）。Pi `.pi/settings.json` 保留 `prompts` 等键；OpenCode `.opencode/package.json` 仅在 `type` 为空/缺省时补 `module`，`commonjs` 或非法 JSON 时跳过 V2 插件并提示。`--uninstall` 移除受管文件、AGENTS 块、各宿主 Trail hook 条目、Pi 注册、OpenCode 插件与由 Trail 添加的 `type`，删除仅含 Trail 条目的配置文件（含 Trail 创建的 `.zcode/config.json`），保留用户设置、任务记录与 `.trail/` 数据。
+- **会话身份自动识别**（优先级从高到低；原始值不落盘、不输出，只存 SHA-256 前 16 位；旧 owner 文件只按会话哈希匹配）：
+
+| 优先级 | 环境变量 | 标签（`host`） | 适用 |
+|---|---|---|---|
+| 1 | `TRAIL_SESSION_ID` | `explicit` | 所有宿主显式覆盖 |
+| 2 | `DSH_SESSION_ID` | `dsh` | DSH |
+| 3 | `ZCODE_SESSION_ID` | `zcode` | ZCode（同时带 Claude 兼容变量仍为 ZCode） |
+| 4 | `CODEX_THREAD_ID` | `codex` | Codex |
+| 5 | `CLAUDE_CODE_SESSION_ID` | `claude` | Claude Code |
+| 6 | `CLAUDE_SESSION_ID` | `claude` | Claude Code 兼容回落 |
+
+  OpenCode、Trae、CodeBuddy、Qoder、Pi、OMP、MiniMax Code、Kimi Code 没有已确认的 CLI 会话变量，不启用自动归属，可用 `TRAIL_SESSION_ID` 显式指定；嵌套宿主可能继承外层变量时也请用显式覆盖。无会话身份时保持旧规则（不写 owner）。`doctor` 报告已安装宿主并检查宿主技能目录、`.claude/rules/trail.md`、hook 配置/扩展/插件文件与注册；旧清单没有 `hosts` 时按 `dsh` + `zcode` 兼容，新宿主检查只给 pass/warn，不新增 fail。
+
+**验证边界（如实说明）：** 除 DSH/ZCode 外，其余 10 个宿主没有在真实宿主进程内执行验收。其中 9 个有自动 hook 的新增宿主（Claude Code、Codex、Trae、CodeBuddy、Qoder、MiniMax Code、Pi、OMP、OpenCode V2）只验证了配置/插件/扩展安装与合并、卸载还原、用合成 payload 运行共享 hook 入口、对生成扩展/插件代码的静态结构与 mock 宿主调用检查；真实宿主是否加载、事件名/信任/启用开关是否在该版本生效，需要你在对应宿主里实际确认。DSH 与 Kimi Code 没有可用的项目级 hook，只做技能 + `AGENTS.md` 基础支持；Kimi 的用户级 hook 配置不写入。OpenCode 只覆盖当前 V2 插件协议（不支持 V1）。Trellis 迁移不扩展到新宿主的旧资产。
 
 ### 旧 Trellis 项目
 
@@ -49,13 +86,13 @@ trail doctor
 
 用户确认一条长期规则时（“定了/确认/更正/以后/默认”等），即使当轮说“先别写代码”或“只分析差距”，也要先写进负责的现有文档，再答复。只记已确认的长期规则；任务范围内的临时决定留在任务里。
 
-普通对话里解决了一串坑后，可以手动用 `trail-gotchas`（ZCode：`/trail-gotchas`）回顾当前对话，把已解决且有依据的坑追加到 `.trail/journal/YYYY-MM.md`。它不要求活跃任务或 check，不改任务状态，不自动提交或晋升到规范；未解决或未验证的推断不写成经验。
+普通对话里解决了一串坑后，可以手动用 `trail-gotchas`（有命令入口的宿主可用 `/trail-gotchas`）回顾当前对话，把已解决且有依据的坑追加到 `.trail/journal/YYYY-MM.md`。它不要求活跃任务或 check，不改任务状态，不自动提交或晋升到规范；未解决或未验证的推断不写成经验。
 
 ### 续接：主 agent 先判定，再派发或执行
 
 `trail next` 只读判定当前活跃任务（命令：`node .trail/trail.mjs next`）：读取批准、阻塞、阶段、brief（Deep 含 design/plan）、检查报告与 AC 覆盖、最新证据和评审结论，输出一个下一步动作（`idle`、`blocked`、`wait-approval`、`trail-think`、`trail-build`、`trail-check`、`trail-review`、`trail-finish`）、原因、是否需要人、收尾提交是否需用户同意。它不读聊天历史，不用 `state.next` 路由（`state.next` 只是人读备注），不改任务记录或工作区。
 
-`trail-continue` 是主 agent 的续接编排入口：DSH 用 `/trail-continue`，ZCode 用同名命令；有活跃任务且用户说「继续 / 接着做 / 推进下一步」时也加载。入口：当轮面包屑已带机器建议（动作 + 截断原因 + 是否需要人与人读备注）且期间没有新的写盘/阶段操作就直接用，不重复运行 `next`；没有当轮面包屑（DSH 没有文件式 hook）、被截断，或每次阶段交接后再运行只读 `trail next`，一次调用推进到下一个需要人的门。有子代理能力时，主 agent 只读 `trail-think`、`trail-continue`、`trail-finish`，按 `next` 派发独立 builder / checker / reviewer，派发只传任务 id、角色、技能路径、阶段/返工类型与任务文件路径，不传主会话推理；只收回结论、改动或报告路径、阻塞项与建议下一步。`trail-think` 与 `trail-finish` 由主 agent 自己执行。builder 已报告完成而 `next` 仍是 `trail-build` 时，主 agent 要先核对 `progress.md` 与磁盘成果齐全，才补 `checkpoint --stage check` 并重判，不能凭一句自述改阶段。停点：无活跃任务、未批准、阻塞或缺信息、需改批准范围/契约/数据/权限、收尾提交前、同一判定无新产出地重复。它不自动批准 brief、不新建任务，也不把「继续」当收尾/提交授权；`trail close` 前要有用户当轮明确同意。
+`trail-continue` 是主 agent 的续接编排入口：按宿主提供的技能/命令入口（如 `/trail-continue`）；有活跃任务且用户说「继续 / 接着做 / 推进下一步」时也加载。入口：当轮面包屑已带机器建议（动作 + 截断原因 + 是否需要人与人读备注）且期间没有新的写盘/阶段操作就直接用，不重复运行 `next`；没有当轮面包屑（当前宿主没有输出 hook 或被禁用）、被截断，或每次阶段交接后再运行只读 `trail next`，一次调用推进到下一个需要人的门。有子代理能力时，主 agent 只读 `trail-think`、`trail-continue`、`trail-finish`，按 `next` 派发独立 builder / checker / reviewer，派发只传任务 id、角色、技能路径、阶段/返工类型与任务文件路径，不传主会话推理；只收回结论、改动或报告路径、阻塞项与建议下一步。`trail-think` 与 `trail-finish` 由主 agent 自己执行。builder 已报告完成而 `next` 仍是 `trail-build` 时，主 agent 要先核对 `progress.md` 与磁盘成果齐全，才补 `checkpoint --stage check` 并重判，不能凭一句自述改阶段。停点：无活跃任务、未批准、阻塞或缺信息、需改批准范围/契约/数据/权限、收尾提交前、同一判定无新产出地重复。它不自动批准 brief、不新建任务，也不把「继续」当收尾/提交授权；`trail close` 前要有用户当轮明确同意。
 
 `trail-resume` 与 `/trail-resume` 只读复述续接卡，不再以「继续」为触发词，不负责路由或自动推进。没有活跃任务时，`trail-continue` 不接管普通请求，也不新建任务。
 
@@ -63,8 +100,8 @@ trail doctor
 
 并发单位是“一个工作区（一个 Git worktree）”，不是整个仓库：一个工作区最多一个活跃任务，不同工作区可以同时推进各自的任务。
 
-- **会话身份与归属。** 会话键由环境变量匿名计算（SHA-256 前 16 位，原始会话 ID 不落盘）：`TRAIL_SESSION_ID`（显式覆盖）> `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`（ZCode 兼容回落）。已识别会话第一次写任务时自动在 `.trail/.runtime/owners/<任务 id>.json` 登记归属（不提交）；每个已识别会话最多持有一个未归档任务。只有持有者能写（`approve` / `checkpoint` / `verify` / `review --prepare` / `close`），其他会话与未识别会话的写命令被拒绝且任务记录、证据不变；读命令不受限。新会话继续旧任务运行 `trail claim <id>`（不传 id 时要求当前工作区恰好一个活跃任务）；抢占别人的任务要 `trail claim <id> --takeover`。归属文件损坏按“归属未知”拒绝写，`doctor` 给出警告；没有 owner 文件的旧任务由已识别会话首次写时自动认领。没有会话身份时保持旧规则：一工作区一活跃任务、不启用会话归属、不写 owner 文件。
-- **`--worktree` 与提示。** `--worktree` 是显式高级选项：**由 Trail 自己调用 Git** 从 HEAD 在 `.trail/worktrees/<slug>` 创建独立 worktree 与 `trail/<slug>` 分支，不依赖当前 agent 工具内置的 worktree 能力。同一工作区已有活跃任务时 `new` 与 `close --quick` 仍被拒绝，`new` 的错误会给出可直接照抄的 `trail new <slug> --title "..." --worktree` 命令；其他工作区有任务是正常并行状态，不拦主根 `new` 与新工作区的 `--worktree`。`next` / `resume` / `status` / ZCode 钩子会列出全部工作区的活跃任务、会话标签（`本会话` / `其他会话 host:短哈希` / `未认领` / `归属未知`）与目录；本会话任务在别的 worktree 时给 `blocked` 切换指针（`cd` 到目录后运行 `next` / `resume`），不把别的会话任务当作本会话当前任务。无本会话任务且当前工作区空闲时 `next` 返回 `idle` 并说明其他活跃任务；未识别会话面对其他工作区唯一的活跃任务时沿用旧切换指针，多个时 `blocked` 列出并提示进入对应目录或设置 `TRAIL_SESSION_ID`。主根不代其他工作区判定、也不计算其证据指纹。发现范围是 `git worktree list --porcelain` 的全部已注册工作区（主工作树、`.trail/worktrees/*` 与宿主自建并注册到 Git 的 worktree），只纳入存在可读 `.trail/tasks/` 的；Git 查询不可用时回退扫描 `.trail/worktrees/*`，损坏/半截目录跳过。`--worktree` 不从主工作区未提交改动开始，也不会把主工作区的未提交改动带进新 worktree。
+- **会话身份与归属。** 会话键由环境变量匿名计算（SHA-256 前 16 位，原始会话 ID 不落盘）：`TRAIL_SESSION_ID`（显式覆盖）> `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CODEX_THREAD_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`（Claude Code 兼容回落）。已识别会话第一次写任务时自动在 `.trail/.runtime/owners/<任务 id>.json` 登记归属（不提交）；每个已识别会话最多持有一个未归档任务。只有持有者能写（`approve` / `checkpoint` / `verify` / `review --prepare` / `close`），其他会话与未识别会话的写命令被拒绝且任务记录、证据不变；读命令不受限。新会话继续旧任务运行 `trail claim <id>`（不传 id 时要求当前工作区恰好一个活跃任务）；抢占别人的任务要 `trail claim <id> --takeover`。归属文件损坏按“归属未知”拒绝写，`doctor` 给出警告；没有 owner 文件的旧任务由已识别会话首次写时自动认领。没有会话身份时保持旧规则：一工作区一活跃任务、不启用会话归属、不写 owner 文件。
+- **`--worktree` 与提示。** `--worktree` 是显式高级选项：**由 Trail 自己调用 Git** 从 HEAD 在 `.trail/worktrees/<slug>` 创建独立 worktree 与 `trail/<slug>` 分支，不依赖当前 agent 工具内置的 worktree 能力。同一工作区已有活跃任务时 `new` 与 `close --quick` 仍被拒绝，`new` 的错误会给出可直接照抄的 `trail new <slug> --title "..." --worktree` 命令；其他工作区有任务是正常并行状态，不拦主根 `new` 与新工作区的 `--worktree`。`next` / `resume` / `status` / 自动 hook（含 ZCode）会列出全部工作区的活跃任务、会话标签（`本会话` / `其他会话 host:短哈希` / `未认领` / `归属未知`）与目录；本会话任务在别的 worktree 时给 `blocked` 切换指针（`cd` 到目录后运行 `next` / `resume`），不把别的会话任务当作本会话当前任务。无本会话任务且当前工作区空闲时 `next` 返回 `idle` 并说明其他活跃任务；未识别会话面对其他工作区唯一的活跃任务时沿用旧切换指针，多个时 `blocked` 列出并提示进入对应目录或设置 `TRAIL_SESSION_ID`。主根不代其他工作区判定、也不计算其证据指纹。发现范围是 `git worktree list --porcelain` 的全部已注册工作区（主工作树、`.trail/worktrees/*` 与宿主自建并注册到 Git 的 worktree），只纳入存在可读 `.trail/tasks/` 的；Git 查询不可用时回退扫描 `.trail/worktrees/*`，损坏/半截目录跳过。`--worktree` 不从主工作区未提交改动开始，也不会把主工作区的未提交改动带进新 worktree。
 - **合并与清理。** 任务先在各自 worktree 里 `close`，再在主工作树用普通 Git `git merge` / PR 合并分支。`.trail/.gitattributes` 让 `journal/*.md` 走 `merge=union`（两边追加条目自动保留）；`NOW.md` 改为本地派生缓存、不再由 Git 跟踪（升级时从索引移除、文件保留），合并时不再产生冲突；`.trail/.runtime/` 永不进入提交；代码与知识文档冲突仍按普通 Git 手工解决。合并后在主工作树运行 `trail cleanup`（`--dry-run` 只列出）安全清理 Trail 自建 worktree：只处理 `.trail/worktrees/<slug>` 下、任务已归档且无活跃任务、工作区干净、`trail/<slug>` 分支已合入主工作树当前分支、已注册且未 locked 的项；顺序是先 `git worktree remove`（不带 `--force`）确认成功后 `git branch -d trail/<slug>`，任一步失败就停止该项并报告剩余内容；不删归档、journal、任务记录、主工作树或宿主自建 worktree，不提供强制删除。`status` / `doctor` 只读标出可清理项并提示先 `--dry-run`；`close` 在 worktree 中收尾后提示合并后运行 `cleanup`。未先 `close` 就把分支合入主根，可能让主根出现第二个活跃任务，此时仍会被同工作区守卫拦住并提示先收尾。
 - **边界。** 同一工作区里两个会话直接编辑同一批文件不受 Trail 保护（没有文件锁或操作系统级互斥）；`close` 仍提交整个当前工作区。不同 worktree 的批准、证据指纹、检查回执、评审目标与提交仍按各自工作区独立计算。
 
@@ -92,7 +129,7 @@ trail doctor
 
 ### 主 agent 编排与子代理分工
 
-有子代理能力时，主 agent 负责需求/批准、阶段编排、用户沟通与收尾，按 `trail-continue` 派发动作，只读 `trail-think`、`trail-continue`、`trail-finish`；`trail-build` / `trail-check` / `trail-review` 由 worker 读各自技能执行。派发用 DSH `subagent`（不用继承会话的 `subagent_fork`）或 ZCode 的 `trail-builder` / `trail-checker` / `trail-reviewer`；worker 不再向下派子代理。主 agent 不自己实现、不改写 worker 报告，也不把 worker 自述当已验证；每次交接后重新运行 `trail next`，失败或返工按 `next` 判定：check 或 review 未通过回 build，修复后重验、重检，评审过的由主 agent 重新 `trail review --prepare` 后 scoped 复审。旧批准、旧回执与旧评审目标随范围、代码或证据 Run 变化失效，按 `next` 重批、重验、重检或重审。
+有子代理能力时，主 agent 负责需求/批准、阶段编排、用户沟通与收尾，按 `trail-continue` 派发动作，只读 `trail-think`、`trail-continue`、`trail-finish`；`trail-build` / `trail-check` / `trail-review` 由 worker 读各自技能执行。按宿主子代理能力派发（例如 DSH 用 `subagent`，不用继承会话的 `subagent_fork`；ZCode 用 `trail-builder` / `trail-checker` / `trail-reviewer`；其它宿主用自身子代理机制）；worker 不再向下派子代理。主 agent 不自己实现、不改写 worker 报告，也不把 worker 自述当已验证；每次交接后重新运行 `trail next`，失败或返工按 `next` 判定：check 或 review 未通过回 build，修复后重验、重检，评审过的由主 agent 重新 `trail review --prepare` 后 scoped 复审。旧批准、旧回执与旧评审目标随范围、代码或证据 Run 变化失效，按 `next` 重批、重验、重检或重审。
 
 宿主没有子代理能力时，主 agent 加载并执行对应阶段技能（build / check / review），阶段边界不变：check 不改源码、只写 `check.md`；review 只读、只写 `review.md`，主 agent 自己 review 时必须在 `review.md` 的审查者与结论中注明「主 agent 降级审查（非独立）」，不得伪称独立评审。
 
@@ -119,7 +156,7 @@ node .trail/trail.mjs close <id> --type feat
 
 | 命令 | 作用 |
 |---|---|
-| `trail init` | 在目标 Git 仓库安装 Trail；支持 DSH、ZCode、旧 Trellis 检测与迁移 |
+| `trail init` | 在目标 Git 仓库安装 Trail；`--host` 选择 12 个宿主之一或多个（可重复/逗号分隔，别名见「支持的宿主与自动 hook」），支持旧 Trellis 检测与迁移 |
 | `new <slug> --title "…"` | 建任务并生成简报与检查骨架；支持 `--tier standard\|deep`、`--allow-dirty`，以及显式高级选项 `--worktree`（**由 Trail 自己调用 Git** 从 HEAD 建独立 worktree/分支，不依赖宿主工具，之后在该目录工作，不自动合并/清理）；其他工作区有任务时可并行，同一工作区已有活跃任务时拒绝并给出可照抄的 `--worktree` 命令；已识别会话最多一个未归档任务；`checks` 为空时警告但不阻止 |
 | `claim [id] [--takeover]` | 把当前工作区的活跃任务认领给当前会话（写 `.trail/.runtime/owners/<id>.json`，不提交、不改任务记录）；不传 id 时要求当前工作区恰好一个活跃任务；未识别会话失败并提示设置 `TRAIL_SESSION_ID`；被其他会话持有或归属未知时需 `--takeover` |
 | `approve [id] --note "…"` | 记录用户批准与当前范围摘要 `approved_scope`，进入实现阶段；`--note` 必填且非空；范围变化后由用户重新确认再重批 |
@@ -160,9 +197,9 @@ superseded_by: docs/current.md
 | 知识入口 | `.trail/INDEX.md` |
 | 配置 | `.trail/config.json`（`checks`、`knowledgePaths`、`defaultTier`、`commit`） |
 
-新会话按需续接：需要上次任务上下文（目标、进展、决策、坑、证据）且本轮还没有续接卡（DSH 没有文本钩子，或卡片被截断）时，才运行 `node .trail/trail.mjs resume`（只读）；`trail-resume` 只复述，不自动推进。要按下一步推进时用 `trail-continue`：有当轮面包屑建议就直接用，否则运行只读 `trail next`，再按判定派发或加载阶段技能；没有东西可读时不重复运行。有活跃任务就读 state/brief 与相关检查记录；没有就回看最近归档与 journal，更早的用 `recall`。不凭印象编历史。
+新会话按需续接：需要上次任务上下文（目标、进展、决策、坑、证据）且本轮还没有续接卡（当前宿主没有输出 hook 或被禁用，或卡片被截断）时，才运行 `node .trail/trail.mjs resume`（只读）；`trail-resume` 只复述，不自动推进。要按下一步推进时用 `trail-continue`：有当轮面包屑建议就直接用，否则运行只读 `trail next`，再按判定派发或加载阶段技能；没有东西可读时不重复运行。有活跃任务就读 state/brief 与相关检查记录；没有就回看最近归档与 journal，更早的用 `recall`。不凭印象编历史。
 
-ZCode 的 `SessionStart` 在有活跃任务时注入按会话归属的紧凑续接卡（本会话任务在别的 worktree 时给切换指针，其他活跃任务只列目录与归属，不混淆）；没有活跃任务但有历史时只注入短空闲卡（无活跃任务、上次归档任务与提交、`trail resume` 入口），不输出决策、坑、journal、仓库或项目知识；无记录时静默。`UserPromptSubmit` 在有活跃任务时输出面包屑，含机器建议 `action`、截断的 `reason`、是否需要人与人读备注与可操作提示（切目录 / `claim --takeover` / `--worktree`），不再要求先运行 `next`；没有会话身份时仍列任务清单、不任选一个当作当前任务。它只读、不改状态、异常静默，输出 ≤2000 字；`ZCODE_SESSION_ID` 与 `DSH_SESSION_ID` 都由 Hook 执行环境继承，不解析 payload 的 session 字段。DSH 没有文件式 hooks，用根 `AGENTS.md` 路由和技能：当轮面包屑有建议就直接用，否则运行只读 `trail next`；`trail-resume` 只复述，`trail-continue` 按判定续接。
+有项目级 hook 的宿主（ZCode、Claude Code、Codex、Trae、CodeBuddy、Qoder、MiniMax Code、Pi、OMP、OpenCode V2）的 `SessionStart`（或首次启动）在有活跃任务时注入按会话归属的紧凑续接卡（本会话任务在别的 worktree 时给切换指针，其他活跃任务只列目录与归属，不混淆）；没有活跃任务但有历史时只注入短空闲卡（无活跃任务、上次归档任务与提交、`trail resume` 入口），不输出决策、坑、journal、仓库或项目知识；无记录时静默。`UserPromptSubmit` / 后续请求在有活跃任务时输出面包屑，含机器建议 `action`、截断的 `reason`、是否需要人与人读备注与可操作提示（切目录 / `claim --takeover` / `--worktree`），不再要求先运行 `next`；没有会话身份时仍列任务清单、不任选一个当作当前任务。所有 hook 只读、不改状态、异常静默，输出 ≤2000 字；`TRAIL_SESSION_ID` > `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CODEX_THREAD_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID` 由 hook 执行环境继承，不解析 payload 的 session 字段。Pi/OMP/OpenCode 用扩展/插件调用同一只读入口并替换旧 Trail 块。DSH 与 Kimi Code 没有项目级 hooks，用根 `AGENTS.md` 路由和技能：当轮面包屑有建议就直接用，否则运行只读 `trail next`；`trail-resume` 只复述，`trail-continue` 按判定续接。
 
 ## 安装器与升级
 
@@ -183,9 +220,9 @@ node install.mjs --target <项目> --uninstall    # 移除受管文件、AGENTS 
 
 ## 已知限制
 
-- 并发单位是一个 Git 工作区（主工作树或 linked worktree）：一个工作区一次只允许一个活跃任务；同一工作区里两个会话直接编辑同一批文件不受 Trail 保护（没有文件锁或操作系统级互斥），`close` 仍提交整个当前工作区。想并行用独立 worktree：`--worktree` 由 Trail 自己调用 Git 创建目录和分支，不依赖宿主工具的 worktree 能力；任务在 worktree 里 `close` 后再用普通 Git 合并分支（journal 走 `merge=union`，`NOW.md` 不跟踪，`.runtime` 不提交），合并后主工作树运行 `trail cleanup` 只会安全清理已归档、干净、已合入主工作树当前分支的 Trail worktree，不满足条件的保留并说明原因，不提供强制删除。不自动合并、不自动解决代码或知识文档冲突。会话归属只保存匿名哈希（默认读 `TRAIL_SESSION_ID` > `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > Claude 兼容变量），是协作约定而非文件锁；其他宿主或嵌套宿主有歧义时用 `TRAIL_SESSION_ID` 显式指定。
+- 并发单位是一个 Git 工作区（主工作树或 linked worktree）：一个工作区一次只允许一个活跃任务；同一工作区里两个会话直接编辑同一批文件不受 Trail 保护（没有文件锁或操作系统级互斥），`close` 仍提交整个当前工作区。想并行用独立 worktree：`--worktree` 由 Trail 自己调用 Git 创建目录和分支，不依赖宿主工具的 worktree 能力；任务在 worktree 里 `close` 后再用普通 Git 合并分支（journal 走 `merge=union`，`NOW.md` 不跟踪，`.runtime` 不提交），合并后主工作树运行 `trail cleanup` 只会安全清理已归档、干净、已合入主工作树当前分支的 Trail worktree，不满足条件的保留并说明原因，不提供强制删除。不自动合并、不自动解决代码或知识文档冲突。会话归属只保存匿名哈希（默认读 `TRAIL_SESSION_ID` > `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CODEX_THREAD_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`），是协作约定而非文件锁；其他宿主或嵌套宿主有歧义时用 `TRAIL_SESSION_ID` 显式指定。
 - `check.md`/`review.md` 是结构化记录，不能替代人的判断；硬门校验格式、覆盖、证据新鲜度、必需文件与「记录是否对应当前范围/代码/Run」，只证明状态关联，不证明结论一定正确、也不能证明是谁批准或评审。模型仍可伪造报告或用 `--force --reason` 留痕越过。
-- ZCode 工作区 hooks 需手动信任；DSH 新会话是否自动先跑 `resume` 取决于模型对 `AGENTS.md` 的遵循。核心流程不依赖 hooks。
+- 各宿主工作区/项目级 hooks 与扩展/插件都需要宿主自己的信任或启用步骤（见「支持的宿主与自动 hook」）；DSH 与 Kimi Code 没有项目级 hooks，新会话是否自动先跑 `resume` 取决于模型对 `AGENTS.md` 的遵循。核心流程不依赖 hooks。除 DSH/ZCode 外新增宿主的 hook 未在真实宿主进程内实测；OpenCode 只覆盖 V2 插件协议。
 - 仅支持 Node.js ≥18.17 与 Git；不读取宿主原始会话历史，不做旧 Trellis 任务自动转成 Trail 任务。
 - 公开仓库只包含运行所需的源码、技能、模板、安装器与测试；个人开发记录与调研资料不随仓库发布。
 
@@ -202,9 +239,11 @@ node install.mjs --target .      # 在仓库根刷新自举 manifest
 
 ```text
 .agents/skills/trail-*   10 个共享技能
+.trail/hooks/            共享只读 hook 入口（trail-hook.mjs，JSON 宿主与扩展/插件共用）
+.trail/hook-templates/   宿主扩展/插件与 Claude 规则模板（kit 源；安装到各宿主目录）
 .trail/lib/              零依赖 CLI 核心逻辑
 .trail/templates/        任务卷宗、检查、journal、voice 模板与 voice 对照例
-.zcode/                  ZCode 命令、三个子代理定义与 hooks 配置
+.zcode/                  ZCode 命令、三个子代理定义与 hooks 配置（仅选择 ZCode 时安装）
 bin/trail.mjs            全局 CLI 入口
 install.mjs              安装、升级、卸载与 Trellis 迁移
 tests/                   Node 内置测试运行器端到端测试
