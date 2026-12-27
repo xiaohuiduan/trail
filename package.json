@@ -1,6 +1,6 @@
 {
   "name": "@trail-workflow/trail",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Trail：仓库内、可续接的个人 AI 编码工作流（过程记忆 + 证据回执 + 三档仪式）",
   "repository": {
