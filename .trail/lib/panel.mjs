@@ -31,7 +31,7 @@ import {
 import { DEFAULT_CONFIG, DEFAULT_KNOWLEDGE_PATHS, DEFAULT_REVIEW_CONFIG } from './constants.mjs';
 import { readConfig, discoverWorkspaces } from './store.mjs';
 import { approvalGate, checkGate, evidenceGate, reviewGate, readTaskFile } from './gates.mjs';
-import { computeFingerprints } from './git.mjs';
+import { computeFingerprints, mainWorktreeRoot } from './git.mjs';
 import { evaluateTaskNext } from './next.mjs';
 import { renderPanelHtml } from './panel-html.mjs';
 
@@ -784,9 +784,25 @@ export function collectPanelData(root, options = {}) {
   const skipped = [];
   const repoMap = new Map();
 
+  const selfRoot = path.resolve(root);
+  const selfRootKey = canonicalKey(selfRoot);
+
+  // 把仓库路径归一为真实主工作树根：传入当前仓库自己的 linked worktree 时按主仓处理，
+  // 避免把 worktree 当成独立仓库再扫一遍（任务重复、当前工作区误判）。
+  const resolveRepoRoot = (abs) => {
+    if (!isDir(abs)) return abs;
+    try {
+      const main = mainWorktreeRoot(abs);
+      if (main && isDir(main)) return path.resolve(main);
+    } catch {
+      /* 非 Git 或查询失败：保持原路径 */
+    }
+    return abs;
+  };
+
   const addRepoEntry = (rawPath, source, baseCwd) => {
     if (typeof rawPath !== 'string' || !rawPath.trim()) return;
-    const abs = path.resolve(baseCwd, rawPath);
+    const abs = resolveRepoRoot(path.resolve(baseCwd, rawPath));
     const key = canonicalKey(abs);
     let entry = repoMap.get(key);
     if (!entry) {
@@ -824,7 +840,6 @@ export function collectPanelData(root, options = {}) {
     addRepoEntry(path.resolve(root), 'default', cwd);
   }
 
-  const selfRootKey = canonicalKey(path.resolve(root));
   const builtAll = [];
   const reposInfo = [];
   let repoIndex = 0;
@@ -878,6 +893,9 @@ export function collectPanelData(root, options = {}) {
     }
     infoEntry.workspaceCount = workspaces.length;
 
+    // 只有面板所在主仓的主工作树当前代码指纹才用于判定过期；其他仓库（包括当前仓库的 linked worktree）
+    // 只核对已存记录，不代算指纹。
+    const isSelfRepoMain = canonicalKey(repoAbs) === selfRootKey;
     let fpState = null;
     const getFingerprintState = () => {
       if (fpState) return fpState;
@@ -895,7 +913,7 @@ export function collectPanelData(root, options = {}) {
     for (const ws of workspaces) {
       if (!ws || !ws.root || !isDir(ws.root)) continue;
       const wsRoot = path.resolve(ws.root);
-      const isCurrentWorkspace = canonicalKey(wsRoot) === selfRootKey;
+      const isCurrentWorkspace = isSelfRepoMain && canonicalKey(wsRoot) === selfRootKey;
       const tasksDir = path.join(wsRoot, '.trail', 'tasks');
       const archiveDir = path.join(wsRoot, '.trail', 'archive');
 
@@ -1176,7 +1194,9 @@ export async function cmdPanel(root, argv) {
   }
   if (positionals.length > 0) fail(`panel 不接受位置参数：${positionals.join(' ')}（用 --help 看用法）`);
 
-  const cwd = process.cwd();
+  // 全局 bin/trail.mjs 会把项目脚本的 cwd 设成项目根；pattern 的 --repos/--add-repo/--remove-repo/--index
+  // 相对路径按用户实际所在目录解析（由入口通过 TRAIL_PANEL_CWD 传原始 cwd）。
+  const cwd = process.env.TRAIL_PANEL_CWD && String(process.env.TRAIL_PANEL_CWD).trim() ? path.resolve(process.env.TRAIL_PANEL_CWD) : process.cwd();
   if (flags.index !== undefined && !String(flags.index).trim()) fail('--index 需要一个索引文件路径');
   const indexFile = resolveIndexPath(cwd, flags.index);
 
@@ -1313,7 +1333,7 @@ function normalizeMultiArgv(argv) {
       if (multi.has(name) && eq < 0) {
         let j = i + 1;
         let count = 0;
-        while (j < argv.length && !String(argv[j]).startsWith('--')) {
+        while (j < argv.length && !String(argv[j]).startsWith('--') && !/^-[a-zA-Z]/.test(String(argv[j]))) {
           out.push(`--${name}`, argv[j]);
           j += 1;
           count += 1;

@@ -370,7 +370,7 @@ function main() {
     console.error('✗ 当前目录不在已安装 Trail 的项目里（找不到 .trail/trail.mjs）；先运行 trail init。');
     return 1;
   }
-  return runNode(path.join(root, '.trail', 'trail.mjs'), argv, { cwd: root });
+  return runNode(path.join(root, '.trail', 'trail.mjs'), argv, { cwd: root, env: { TRAIL_PANEL_CWD: process.cwd() } });
 }
 
 process.exitCode = main();

@@ -25,7 +25,7 @@
     ".trail/lib/hosts.mjs": "8f3b198d9254cf7f23fe85e3dedc1278b361b40b127b17033dba55eb4187ffa4",
     ".trail/lib/next.mjs": "502f0e1bc8f7bd37a836b19bb1bda510c65a5d6c22d3ea73389121550cb79299",
     ".trail/lib/panel-html.mjs": "3b6fec35e3c09a67eba20f57baf2cfdecf9054663d9f93e708aea213ee63ab39",
-    ".trail/lib/panel.mjs": "7eb88fbbf0035066e3c1a3b21dd9ce15034a396667667d275c2befcbbed7dc87",
+    ".trail/lib/panel.mjs": "785dce793c1f4f5b3217f1ebb8e46b7ba49003ab7dad5a3d423f92ec6ced56ba",
     ".trail/lib/resume.mjs": "46b87f7120cc12c0904feff42cf8ee7c320971b2281061b99fc00ab4f4513227",
     ".trail/lib/session.mjs": "d9a918d995bfdbd5aa156095a027e9def38cdc65895d8c154bd7d3f2c949cf4b",
     ".trail/lib/store.mjs": "d9a8f5515f2441ae2731d1fca41d317c7fb5db3ed2e3843fe592ba5138c560ad",

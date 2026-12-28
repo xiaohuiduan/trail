@@ -609,3 +609,126 @@ test('AC-4 帮助、全局 CLI 帮助与 README 都能查到 panel 用法与关�
   assert.match(readme, /任务面板/);
   assert.match(readme, /panel\s+--json|`panel[^`]*--json/);
 });
+
+test('修复 Minor-1：把自己的 linked worktree 当 --repos 传入时归一到主仓，不重复、不误判当前工作区/过期', () => {
+  const repo = makeRepo();
+  try {
+    installRepo(repo);
+    // 主仓建一个任务并走完验证 Run，确保“主仓当前工作树”有有效证据。
+    let r = runTrail(repo, ['new', 'main-task', '--title', '主仓任务']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const id = activeTaskId(repo);
+    writeBrief(repo, id);
+    r = runTrail(repo, ['approve', id, '--note', '可以，按这个做']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    r = runTrail(repo, ['verify']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+
+    // 已注册 linked worktree 里放一个任务（结构上是一个独立工作区）。
+    const wtDir = path.join(repo, '.trail', 'worktrees', 'panel-wt');
+    git(repo, ['worktree', 'add', '-b', 'panel-wt-branch', wtDir, 'HEAD']);
+    write(
+      repo,
+      '.trail/worktrees/panel-wt/.trail/tasks/wt-task/state.md',
+      '---\nid: "wt-task"\ntitle: "工作树任务"\ntier: "standard"\nstage: "think"\nstatus: "active"\ncreated: "2026-12-28T11:00:00+08:00"\nupdated: "2026-12-28T11:00:00+08:00"\napproved_at: null\napproved_note: ""\nnext: "补简报"\nblockers: ""\nfinished_at: null\n---\n\n# 状态：工作树任务\n',
+    );
+
+    // 把 worktree 路径当作独立仓库传入：应归一到主仓（只出现一个仓库、不重复任务）。
+    let out = panelJson(repo, ['--repos', wtDir]);
+    assert.equal(out.r.status, 0, out.r.stderr);
+    assert.ok(out.data, out.r.stdout);
+    assert.equal(out.data.repos.length, 1, 'worktree 应归一到主仓，不新增仓库');
+    assert.equal(out.data.repos[0].path, path.resolve(repo));
+    assert.equal(taskById(out.data, id).length, 1, '主仓任务不应重复');
+    assert.equal(taskById(out.data, 'wt-task').length, 1, 'worktree 任务只出现一次');
+    const mainTask = taskById(out.data, id)[0];
+    assert.equal(mainTask.isCurrentWorkspace, true, '传入 worktree 时主仓任务仍应是当前工作区');
+    assert.equal(mainTask.stale, false, '主仓任务不应被 worktree 代码指纹误判为过期');
+    assert.equal(taskById(out.data, 'wt-task')[0].check.freshness, 'unchecked', 'worktree 任务不代算当前代码指纹');
+
+    // 同时传主仓与自己的 worktree：只算一个仓库，不重复。
+    out = panelJson(repo, ['--repos', repo, wtDir]);
+    assert.equal(out.r.status, 0, out.r.stderr);
+    assert.equal(out.data.repos.length, 1);
+    assert.equal(taskById(out.data, id).length, 1);
+    assert.equal(taskById(out.data, 'wt-task').length, 1);
+
+    // 索引里若登记了该 worktree，--all-repos 也同样归一。
+    const idx = path.join(repo, '.trail', 'panel-index.json');
+    r = runTrail(repo, ['panel', '--add-repo', wtDir, '--index', idx]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    out = panelJson(repo, ['--all-repos', '--index', idx]);
+    assert.equal(out.r.status, 0, out.r.stderr);
+    assert.equal(out.data.repos.length, 1);
+    assert.equal(out.data.repos[0].path, path.resolve(repo));
+    assert.equal(taskById(out.data, 'wt-task').length, 1);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('修复 Minor-3：多值选项后的 -h 不被吞作值，显示帮助', () => {
+  const repo = makeRepo();
+  try {
+    installRepo(repo);
+    for (const args of [
+      ['panel', '--json', '--repos', '.', '-h'],
+      ['panel', '--repos', '.', '--all-repos', '-h'],
+      ['panel', '--json', '--add-repo', '.', '-h'],
+      ['panel', '-h'],
+    ]) {
+      const r = runTrail(repo, args, { allowFail: true });
+      assert.equal(r.status, 0, `${args.join(' ')} 应正常显示帮助：${r.stderr}`);
+      assert.match(r.stdout, /用法：trail panel \[选项\]/, `${args.join(' ')} 应输出 panel 帮助`);
+      assert.doesNotMatch(r.stdout, /^\s*\{/, `${args.join(' ')} 不应输出 JSON`);
+    }
+    // 正常的 --repos + --json 仍工作。
+    const ok = runTrail(repo, ['panel', '--json', '--repos', '.']);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.ok(JSON.parse(ok.stdout).tasks.length >= 0);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('修复 Minor-2：全局 bin 在项目子目录运行时，panel 相对路径按用户当前目录解析', () => {
+  const repo = makeRepo();
+  const otherRaw = makeRepo();
+  const other = path.join(os.tmpdir(), `trail-panel-bin-other ${process.pid}-${Date.now()}`);
+  fs.renameSync(otherRaw, other);
+  const idxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-panel-bin-idx-'));
+  const idx = path.join(idxDir, 'index.json');
+  try {
+    // 先安装项目，再把测试仓库自身作为“另一个仓库”装好（两个仓库都有 panel 命令与 .trail）。
+    installRepo(repo);
+    installRepo(other);
+    const sub = path.join(repo, 'tests');
+    fs.mkdirSync(sub, { recursive: true });
+
+    // 在 repo/tests 下用全局入口：--repos .. 应按 tests 的父目录（repo 本身）解析。
+    let r = runNode([BIN, 'panel', '--json', '--repos', '..'], { cwd: sub, allowFail: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    let data = JSON.parse(r.stdout);
+    assert.equal(data.repos.length, 1, `应解析出 1 个仓库：${r.stdout.slice(0, 300)}`);
+    assert.equal(data.repos[0].available, true);
+    assert.equal(path.resolve(data.repos[0].path).toLowerCase(), path.resolve(repo).toLowerCase());
+
+    // 相对路径含两级：--add-repo ../test-rel 在子目录下按用户当前目录解析。
+    const relDir = path.join(repo, 'rel-repo');
+    fs.mkdirSync(path.join(relDir, '.trail'), { recursive: true });
+    r = runNode([BIN, 'panel', '--add-repo', '../rel-repo', '--index', idx], { cwd: sub, allowFail: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const listed = JSON.parse(fs.readFileSync(idx, 'utf8'));
+    assert.equal(path.resolve(listed.repos[0]).toLowerCase(), path.resolve(relDir).toLowerCase());
+
+    // --index 相对路径也按用户当前目录解析。
+    r = runNode([BIN, 'panel', '--json', '--repos', '..', '--index', '../rel-index.json'], { cwd: sub, allowFail: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    data = JSON.parse(r.stdout);
+    assert.equal(path.resolve(data.index.path).toLowerCase(), path.resolve(repo, 'rel-index.json').toLowerCase());
+  } finally {
+    cleanup(repo);
+    cleanup(other);
+    cleanup(idxDir);
+  }
+});
