@@ -4,6 +4,7 @@
  *
  *   node install.mjs --target <项目> [--host <id>]... [--dry-run] [--force] [--with-zcode-hooks] [--no-zcode-hooks] [--no-hooks]
  *   node install.mjs --target <项目> --check
+ *   trail uninstall [--target <项目>] [--force] [--dry-run]   # 调用本安装器的 --uninstall
  *   node install.mjs --target <项目> --uninstall [--force]
  *   node install.mjs --update --target <项目> [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
  *
@@ -51,6 +52,7 @@ import {
   normalizeHostList,
   resolveInstalledHosts,
 } from './.trail/lib/hosts.mjs';
+import { shouldPromptHostSelection, runHostPicker } from './.trail/lib/host-picker.mjs';
 import {
   ensureJsonHostConfig,
   stripJsonHostConfig,
@@ -83,7 +85,9 @@ function usage() {
 用法：
   trail init [--host <id>[,<id>...]]... [--target <项目目录>] [选项]
   trail init [dsh|zcode] [--dsh|--zcode] [选项]
+  trail init [--target <项目目录>] [选项]        # 在交互终端里用方向键 + 空格选择宿主
   trail --init --host claude --host codex
+  trail uninstall [--target <项目目录>] [--force] [--dry-run]
   node install.mjs --target <项目目录> [选项]
   node install.mjs --update --target <项目目录> [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
 
@@ -92,11 +96,18 @@ function usage() {
   --host <id>             选择宿主（可重复或逗号分隔，支持别名）：${listHostIds().join(' / ')}
                           首次安装只装所选宿主；已安装宿主追加不删除；未指定且首次安装 = dsh + zcode
   --dsh / --zcode         旧别名：等价于 --host dsh / --host zcode（不再顺带写另一宿主的专属文件）
+  交互选择                在 stdin 与 stdout 都是终端、且没有用 --host / --dsh / --zcode 指定宿主时，
+                          会显示 12 个宿主的多选列表：上下方向键移动、空格勾选/取消、回车确认、
+                          Ctrl+C 取消；首次默认勾选 dsh 与 zcode，已安装宿主保留。取消或输入结束
+                          （EOF）不会写入任何文件。非交互环境（管道、CI、Agent 调用）不等待输入，
+                          仍按默认 dsh + zcode 或 --host 参数安装；--dry-run / --check / --uninstall /
+                          --update / --help 不显示选择框；--keep-trellis 只控制是否共存，仍会弹出选择框。
   --no-hooks              不安装任何自动 hook（ZCode、JSON 宿主、Pi/OMP/OpenCode 扩展/插件都跳过）；
                           已有 Trail 注册不因它被删除
   --import-trellis        检测到 Trellis 时导入文档与任务元数据（md/txt + task.json + check/implement.jsonl）
   --no-import-trellis     检测到 Trellis 时只备份/停用，不导入
-  --keep-trellis          不迁移 Trellis（保留共存；不会询问导入）
+  --keep-trellis          不迁移 Trellis（保留共存；不会询问导入）。仍会弹出宿主选择框（除非用 --host/--dsh/--zcode 指定宿主）
+                          仅控制是否与旧 Trellis 共存，与选择宿主无关
   --bak-dir <dir>         Trellis 备份根目录（默认 bak；备份实际写到 <dir>/trellis-<时间戳>/）
   --target <dir>          目标项目根（必须是 git 仓库根；也可作为位置参数）
   --dry-run               只显示将做什么，不写任何文件
@@ -106,7 +117,8 @@ function usage() {
   --with-zcode-hooks      目标 .zcode/config.json 已有别的 hooks 时，仍合并写入 Trail 的 SessionStart / UserPromptSubmit
   --no-zcode-hooks        只跳过 ZCode hooks（其它宿主仍安装；--no-hooks 会跳过全部）
   --uninstall             卸载受管文件、AGENTS 块、ZCode 与其它宿主的 Trail hook 条目、插件/扩展注册与
-                          Trail 添加的 OpenCode package type；保留用户设置、任务记录与 .trail/ 数据
+                          Trail 添加的 OpenCode package type；保留用户设置、任务记录与 .trail/ 数据。
+                          已全局安装时在项目目录运行 trail uninstall（它调用本安装器的 --uninstall）
   --update                由全局 trail update 调用：用本 CLI 自带模板刷新已安装项目的受管文件（缺失补装、
                           未改过自动升级、改过的按冲突策略处理；只为安装时真实生成的 hook 资产做升级，不补装安装时跳过的扩展/插件；不装/卸宿主、不改 hook 注册、不动用户文件）
                           --dry-run 只打印计划、不写文件也不询问（计划成功退出码 0；参数错误退出 2）；无冲突标志且非交互时跳过冲突并退出 1
@@ -649,6 +661,41 @@ function doUninstall(target, { dryRun, force }) {
   return 0;
 }
 
+/**
+ * 决定 init 的宿主：交互 TTY 且未显式指定宿主时弹出选择框；非 TTY 或显式参数直接返回原列表。
+ * 取消返回 { cancelled: true }，调用方不得继续写文件（由 runInit 返回非零退出码）。
+ * 导出供测试直接驱动一个可注入的流；参数不全时也允许直接调用。
+ */
+export async function resolveInitHostSelection({
+  target,
+  flags = {},
+  explicitHosts = [],
+  interactive = false,
+  input = process.stdin,
+  output = process.stdout,
+} = {}) {
+  const explicit = normalizeHostList(explicitHosts);
+  if (!shouldPromptHostSelection({ isTTY: Boolean(interactive), hasExplicitHosts: explicit.length > 0, flags })) {
+    return { prompted: false, cancelled: false, selected: explicit };
+  }
+  // 已安装宿主从安装清单读取：缺失/损坏按首次安装（默认 dsh + zcode）处理。
+  let installed = null;
+  if (target) {
+    const manifestFile = path.join(target, '.trail', '.install-manifest.json');
+    const m = exists(manifestFile) ? readJsonSafe(manifestFile) : null;
+    if (m && typeof m === 'object' && !Array.isArray(m)) {
+      installed = Array.isArray(m.hosts) ? normalizeHostList(m.hosts) : ['dsh', 'zcode'];
+    }
+  }
+  const hosts = HOSTS.map((h) => ({ id: h.id, name: h.name }));
+  const result = await runHostPicker({ hosts, installed, input, output });
+  if (result.status !== 'submitted') {
+    return { prompted: true, cancelled: true, selected: [] };
+  }
+  const selected = normalizeHostList(result.selected);
+  return { prompted: true, cancelled: false, selected };
+}
+
 async function runInit(flags, positionals) {
   const pos = [...positionals];
   const legacyHosts = [];
@@ -665,7 +712,7 @@ async function runInit(flags, positionals) {
   if (flags['import-trellis'] && flags['no-import-trellis']) fail('--import-trellis 与 --no-import-trellis 不能同时用。');
   if (flags['keep-trellis'] && (flags['import-trellis'] || flags['no-import-trellis'])) fail('--keep-trellis 不能与 --import-trellis / --no-import-trellis 同时用。');
   const explicitNewHostsRaw = Array.isArray(flags.host) ? flags.host : flags.host !== undefined ? [flags.host] : [];
-  const hostList = normalizeHostList([
+  let hostList = normalizeHostList([
     ...explicitNewHostsRaw,
     ...legacyHosts,
   ]);
@@ -675,16 +722,37 @@ async function runInit(flags, positionals) {
   const forceZcodeMerge = legacyZcode && !flags['no-zcode-hooks'] && !flags['no-hooks'];
   const forceSkipZcode = legacyDsh && !legacyZcode && !newHostsIncludeZcode;
   const target = prepareTarget(flags.target || process.cwd());
+  const dry = Boolean(flags['dry-run']);
+  const keep = Boolean(flags['keep-trellis']);
+  const detection = detectTrellis(target);
+  // 交互终端且未显式指定宿主时显示选择框；已安装宿主会预选并锁定（追加不删除）。
+  // 非 TTY（CI、管道、Agent 调用）不进入选择框，hostList 为空时照旧由 resolveInstalledHosts 决定。
+  const interactiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  // --keep-trellis 只控制是否与旧 Trellis 共存，与是否选择宿主无关；只有 --host/--dsh/--zcode 能跳过选择框。
+  if (
+    interactiveTty &&
+    shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: hostList.length > 0, flags }) &&
+    !dry
+  ) {
+    const picked = await resolveInitHostSelection({
+      target,
+      flags: { ...flags, help: false, version: false },
+      explicitHosts: hostList,
+      interactive: true,
+    });
+    if (picked.cancelled) return 130;
+    hostList = picked.selected;
+    if (picked.prompted && hostList.length === 0) {
+      console.error('✗ 没有选择任何宿主；未写入任何文件。请重新运行并至少选择一个宿主。');
+      return 1;
+    }
+  }
   const installFlags = {
     ...flags,
     host: hostList,
     'no-zcode-hooks': Boolean(flags['no-zcode-hooks'] || forceSkipZcode),
     'with-zcode-hooks': Boolean(flags['with-zcode-hooks'] || forceZcodeMerge),
   };
-  const dry = Boolean(flags['dry-run']);
-  const detection = detectTrellis(target);
-  const keep = Boolean(flags['keep-trellis']);
-
   if (!detection.found || keep) {
     if (detection.found) {
       console.log('保留 Trellis 共存（--keep-trellis）：不移动、不停用 Trellis；两种工作流可能同时被触发。');

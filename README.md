@@ -21,7 +21,9 @@ trail --version
 
 # 在目标 Git 仓库根目录初始化
 cd <你的项目>
-trail init --host claude --host codex   # 任选宿主；首次无 --host 默认 dsh + zcode
+trail init                               # 交互终端里用方向键 + 空格选择宿主；非交互默认 dsh + zcode
+# 或直接用参数指定宿主：
+trail init --host claude --host codex
 git add -A && git commit -m "chore: install trail"
 
 # 自检
@@ -30,6 +32,7 @@ trail doctor
 
 - `trail init` 会安装 `.trail/` 运行时与模板、共享的 10 个技能（`.agents/skills/trail-*`）；再按所选宿主安装：宿主技能目录（Claude Code / OpenCode / Trae / CodeBuddy / Qoder / MiniMax Code / OMP）、Claude 规则 `.claude/rules/trail.md`、自动 hook/插件/扩展，以及仅在选择 ZCode 时的 `.zcode/commands/trail-*.md` 与三个子代理定义（`trail-builder` / `trail-checker` / `trail-reviewer`）。
 - `--host <id>`（可重复/逗号分隔，支持别名）选择宿主；首次只装所选宿主，已安装宿主追加不删除；`--dsh` / `--zcode` 是旧别名（`--dsh` 仍不写 ZCode hooks）。`--no-hooks` 跳过全部自动 hook，`--no-zcode-hooks` 只跳过 ZCode；宿主清单、hook 事件与信任步骤见下方「支持的宿主与自动 hook」。
+- **交互式选择：** 从本仓库当前源码或包含本次改动的新版安装后，在真实终端（stdin 与 stdout 都是 TTY）里运行 `trail init`，且没有用 `--host` / `--dsh` / `--zcode` 指定宿主时，会列出全部 12 个宿主：上下方向键移动，空格勾选/取消，回车确认，`Ctrl+C`（或 Esc）取消。首次默认勾选 `dsh` 与 `zcode`；重新初始化时已安装宿主会预选并保留（空格不会取消，要移除先在项目目录运行 `trail uninstall` 卸载再重装）。空选会提示并留在选择框；取消或输入结束（EOF）不写入任何文件，取消退出码 130。非交互环境（管道、CI、Agent 调用）、`--dry-run`、`--check`、`--uninstall`、`--update`、`--help` 不进入选择框，仍按默认 `dsh + zcode` 或参数安装。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非用 `--host` / `--dsh` / `--zcode` 指定宿主）。选择框不引入任何 npm 依赖，Windows PowerShell 与类 Unix 终端都使用同一套方向键 / 空格 / 回车实现；退出时恢复终端原始模式。
 - 安装器保留你的 `.trail/voice.md`、`.trail/voice-examples.md`、`.trail/INDEX.md`、`.trail/config.json` 与 `AGENTS.md` 块外内容；升级时只覆盖未被你改动过的受管文件。
 - 首次生成的 `.trail/config.json` 里 `checks` 是空数组：检查命令需手动配置，`trail init` 不会从 `package.json` 自动识别；已有配置保持原样。`trail new` 创建成功后会再警告一次空的 `checks`（不阻止创建），可先配置或临时用 `trail verify --cmd "..."`。
 - `--worktree` 是显式高级选项：工作区脏时默认先请用户 commit/stash（或显式 `--allow-dirty`）；`--worktree` 由 Trail 自己调用 Git 从 HEAD 在 `.trail/worktrees/<slug>/` 建独立 worktree/分支（不依赖宿主工具的 worktree 能力），之后要在该目录里工作，不会自动合并或清理。一个工作区一次只允许一个活跃任务；其他工作区有任务是正常并行状态。主根运行 `next` / `resume`、自动 hook 与 `NOW.md` 会发现所有已注册工作区（主工作树、`.trail/worktrees/*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录。同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令；合并后主工作树用 `trail cleanup` 安全清理已归档、干净、已合入的 Trail worktree。
@@ -54,9 +57,9 @@ trail doctor
 | Oh My Pi（`omp`；别名 `oh-my-pi`、`ohmy-pi`） | `.omp/skills/trail-*` + 共享技能 | 扩展 `.omp/extensions/trail/index.ts`（宿主自动发现，无设置文件） | 同 Pi（`before_agent_start` + 上述重置事件） | 按 OMP 的扩展发现/确认提示确认扩展 |
 | OpenCode（`opencode`；别名 `open-code`） | `.opencode/skills/trail-*` + 共享技能 | V2 插件 `.opencode/plugins/trail/index.js`；`.opencode/package.json` 确保 `"type":"module"`（不添加 `@opencode-ai/plugin` 依赖） | 每个模型请求的 `context`：每个会话首次续接卡，后续面包屑 | OpenCode 自动加载 V2 插件；**只覆盖 V2 插件协议，不支持 V1 旧插件** |
 
-- **安装选择：** `trail init --host claude --host codex` 或 `--host claude,codex` 首次只装所选宿主；`--dsh` / `--zcode` 仍可用（等价于选择 `dsh` / `zcode`，显式指定时只装所选宿主专属文件；`--dsh` 仍不写 ZCode hooks）。无参数首次安装仍默认 `dsh` + `zcode`。已安装宿主可追加：运行 `--host <id>` 不删除已有技能/规则/hook；移除宿主用 `--uninstall` 后重装。`--no-hooks` 跳过全部自动 hook 安装（ZCode、6 个 JSON 宿主、Pi/OMP/OpenCode 扩展与插件、OpenCode package 修改都跳过；已有 Trail 注册不删除）；`--no-zcode-hooks` 只跳过 ZCode；`--with-zcode-hooks` 仍只控制是否合并已有非 Trail 的 ZCode hooks。宿主注册表在 `.trail/lib/hosts.mjs`。安装器不会修改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置，也不替你授予 hook 信任或启用开关。
+- **安装选择：** `trail init --host claude --host codex` 或 `--host claude,codex` 首次只装所选宿主；`--dsh` / `--zcode` 仍可用（等价于选择 `dsh` / `zcode`，显式指定时只装所选宿主专属文件；`--dsh` 仍不写 ZCode hooks）。无参数首次安装仍默认 `dsh` + `zcode`。已安装宿主可追加：运行 `--host <id>` 不删除已有技能/规则/hook；移除宿主用 `trail uninstall` 卸载后重装。`--no-hooks` 跳过全部自动 hook 安装（ZCode、6 个 JSON 宿主、Pi/OMP/OpenCode 扩展与插件、OpenCode package 修改都跳过；已有 Trail 注册不删除）；`--no-zcode-hooks` 只跳过 ZCode；`--with-zcode-hooks` 仍只控制是否合并已有非 Trail 的 ZCode hooks。宿主注册表在 `.trail/lib/hosts.mjs`。安装器不会修改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置，也不替你授予 hook 信任或启用开关。
 - **hook 行为：** `SessionStart` 仅在存在 Trail 历史时输出紧凑续接卡（≤2000 字；无活跃任务但有历史时给短空闲卡；无历史静默）；`UserPromptSubmit` / 后续请求输出面包屑；扩展/插件按会话首次/后续切分，并在会话切换/压缩/清空后重置。所有 hook 只读、异常静默退出 0、不写任务/证据/owner/NOW/journal，不解析子代理或聊天历史，也不把其他会话的任务当本会话当前任务。JSON 宿主统一输出 `{ "hookSpecificOutput": { "hookEventName", "additionalContext" } }`；Pi/OMP/OpenCode 注入纯文本 `<trail-context>…</trail-context>` 并替换旧 Trail 块。
-- **配置合并与卸载：** JSON 宿主（Claude Code / Codex / Trae / CodeBuddy / Qoder / MiniMax Code）只向目标事件追加 Trail 条目，保留用户其它键、hooks、matcher、权限与空数组；重复安装不重复注册；非法 JSON/结构不符/版本冲突时跳过该宿主 hook 并在安装输出警告，不破坏原文件（基础安装继续）。Pi `.pi/settings.json` 保留 `prompts` 等键；OpenCode `.opencode/package.json` 仅在 `type` 为空/缺省时补 `module`，`commonjs` 或非法 JSON 时跳过 V2 插件并提示。`--uninstall` 移除受管文件、AGENTS 块、各宿主 Trail hook 条目、Pi 注册、OpenCode 插件与由 Trail 添加的 `type`，删除仅含 Trail 条目的配置文件（含 Trail 创建的 `.zcode/config.json`），保留用户设置、任务记录与 `.trail/` 数据。
+- **配置合并与卸载：** JSON 宿主（Claude Code / Codex / Trae / CodeBuddy / Qoder / MiniMax Code）只向目标事件追加 Trail 条目，保留用户其它键、hooks、matcher、权限与空数组；重复安装不重复注册；非法 JSON/结构不符/版本冲突时跳过该宿主 hook 并在安装输出警告，不破坏原文件（基础安装继续）。Pi `.pi/settings.json` 保留 `prompts` 等键；OpenCode `.opencode/package.json` 仅在 `type` 为空/缺省时补 `module`，`commonjs` 或非法 JSON 时跳过 V2 插件并提示。`trail uninstall`（等价于安装器的 `--uninstall`）移除受管文件、AGENTS 块、各宿主 Trail hook 条目、Pi 注册、OpenCode 插件与由 Trail 添加的 `type`，删除仅含 Trail 条目的配置文件（含 Trail 创建的 `.zcode/config.json`），保留用户设置、任务记录与 `.trail/` 数据。
 - **会话身份自动识别**（优先级从高到低；原始值不落盘、不输出，只存 SHA-256 前 16 位；旧 owner 文件只按会话哈希匹配）：
 
 | 优先级 | 环境变量 | 标签（`host`） | 适用 |
@@ -187,9 +190,10 @@ node .trail/trail.mjs close <id> --type feat
 
 | 命令 | 作用 |
 |---|---|
-| `trail init` | 在目标 Git 仓库安装 Trail；`--host` 选择 12 个宿主之一或多个（可重复/逗号分隔，别名见「支持的宿主与自动 hook」），支持旧 Trellis 检测与迁移 |
+| `trail init` | 在目标 Git 仓库安装 Trail；交互终端且未用参数指定宿主时显示 12 个宿主的多选选择框（方向键 + 空格 + 回车，`Ctrl+C` 取消不写文件）；也可用 `--host` 指定一个或多个宿主（可重复/逗号分隔，别名见「支持的宿主与自动 hook」）；非交互默认 `dsh + zcode`；支持旧 Trellis 检测与迁移 |
 | `trail upgrade [--tag <tag\|版本>] [--dry-run]` | 只升级本机 npm 全局安装的 `@trail-workflow/trail`（默认 `@latest`），不改项目文件；`--tag` 只允许 `[A-Za-z0-9._-]`，`--dry-run` 只打印将执行的 npm 命令且不调用 npm |
 | `trail update [--dry-run] [--force \| --skip-all \| --create-new] [--allow-downgrade]` | 全局 CLI 提供：用调用方 CLI 自带模板刷新当前已安装 Trail 的 Git 项目；受管文件自动升级、冲突按交互（覆盖/跳过/写 `.new`/应用到全部）或非交互标志处理；`--dry-run` 只预览；不降级（除非 `--allow-downgrade`）；详见「更新与升级」 |
+| `trail uninstall [--target <目录>] [--force] [--dry-run]` | 全局 CLI 提供：从当前 Git 项目（或 `--target` 指定的项目根）卸载 Trail 的受管文件、AGENTS 块与各宿主 Trail hooks/扩展/插件注册；默认目标为当前 Git 仓库根（子目录也可以）；保留 `.trail/` 任务记录、journal 与配置；`--force` 连被改过的受管文件一起删，`--dry-run` 只预览不写文件；详见「安装器与升级」 |
 | `new <slug> --title "…"` | 建任务并生成简报与检查骨架；支持 `--tier standard\|deep`、`--allow-dirty`，以及显式高级选项 `--worktree`（**由 Trail 自己调用 Git** 从 HEAD 建独立 worktree/分支，不依赖宿主工具，之后在该目录工作，不自动合并/清理）；其他工作区有任务时可并行，同一工作区已有活跃任务时拒绝并给出可照抄的 `--worktree` 命令；已识别会话最多一个未归档任务；`checks` 为空时警告但不阻止 |
 | `claim [id] [--takeover]` | 把当前工作区的活跃任务认领给当前会话（写 `.trail/.runtime/owners/<id>.json`，不提交、不改任务记录）；不传 id 时要求当前工作区恰好一个活跃任务；未识别会话失败并提示设置 `TRAIL_SESSION_ID`；被其他会话持有或归属未知时需 `--takeover` |
 | `approve [id] --note "…"` | 记录用户批准与当前范围摘要 `approved_scope`，进入实现阶段；`--note` 必填且非空；范围变化后由用户重新确认再重批 |
@@ -273,15 +277,16 @@ node .trail/trail.mjs panel --remove-repo ../项目B     # 从索引移除（幂
 ## 安装器与升级
 
 ```bash
+trail uninstall [--target <项目>] [--dry-run]   # 移除受管文件、AGENTS 块、Trail hooks（保留任务记录）
 node install.mjs --target <项目> --check        # 核对受管文件与 manifest
 node install.mjs --target <项目> --dry-run      # 只看计划
 node install.mjs --target <项目> --force        # 覆盖被改过的受管文件
 node install.mjs --target <项目> --uninstall    # 移除受管文件、AGENTS 块、Trail hooks
 ```
 
-日常更新请用全局 `trail upgrade`（升级全局 CLI）与 `trail update`（刷新项目受管文件），见上方「更新与升级」。下面这些是底层安装器命令，适合自举、排查或脚本使用。
+日常更新请用全局 `trail upgrade`（升级全局 CLI）与 `trail update`（刷新项目受管文件），见上方「更新与升级」。在已安装 Trail 的项目目录（或子目录）直接运行 `trail uninstall` 即可卸载，`--dry-run` 只列出将移除的内容，`--force` 连被改过的受管文件一起删除；它调用本包自带的安装器。其余 `node install.mjs` 是源码仓库里的底层安装器命令，适合自举、排查或脚本使用。
 
-`--uninstall` 会保留 `.trail/tasks`、`archive`、`journal`、`.runtime`、`voice.md`、`voice-examples.md`、`INDEX.md`、`config.json` 与 `NOW.md`。用户文件不会在升级时被覆盖；`--force` 要谨慎使用。
+`trail uninstall`（以及安装器的 `--uninstall`）会保留 `.trail/tasks`、`archive`、`journal`、`.runtime`、`voice.md`、`voice-examples.md`、`INDEX.md`、`config.json` 与 `NOW.md`。用户文件不会在升级时被覆盖；`--force` 要谨慎使用。
 
 升级旧项目时，受管的 `.trail/.gitignore` 会加入 `NOW.md` 与 `.runtime/`，并安装受管的 `.trail/.gitattributes`（`journal/*.md merge=union`）。若 `.trail/NOW.md` 仍在 Git 索引中，安装器会执行 `git rm --cached -- .trail/NOW.md`（只移出索引、保留工作区文件、不改写历史）并在输出中说明；`--dry-run` 只报告计划。用户改过的受管文件（例如 `.trail/.gitignore`）仍按“不覆盖、报冲突”处理，`doctor` 会提示缺失的忽略规则或合并属性。`commitAll` 也会在提交前把 `.trail/.runtime/` 与 `.trail/NOW.md` 移出索引，即使旧项目的忽略文件没更新，它们也不会进入任何提交。
 

@@ -24,9 +24,16 @@ function helpText() {
   trail init [--host <id>[,<id>...]]... [dsh|zcode] [--dsh|--zcode] [--target <目录>]
              [--import-trellis | --no-import-trellis] [--keep-trellis] [--bak-dir <目录>]
              [--no-hooks] [--dry-run] [--force] [--with-zcode-hooks | --no-zcode-hooks]
+  trail init [--target <目录>] [选项]        # 交互终端里用方向键 + 空格选择宿主
       在目标项目安装 Trail；默认目标为当前 git 仓库根（或 --target）。
       --host 选择宿主（可重复或逗号分隔，支持别名；首次未指定 = dsh + zcode；已安装宿主追加不删除，
       完整宿主清单/自动 hook 信任步骤见 README 与 node install.mjs --help）。
+      没有用 --host / --dsh / --zcode 指定宿主，且 stdin 与 stdout 都是终端时，会显示 12 个宿主的
+      多选选择框：上下方向键移动，空格勾选/取消，回车确认，Ctrl+C 取消（退出码 130）。首次默认
+      勾选 dsh 与 zcode；已安装宿主保留；取消或输入结束（EOF）不写任何文件。非交互环境（管道、
+      CI、Agent 调用）不显示选择框、不等待输入，仍按默认 dsh + zcode 或 --host 参数安装；
+      --dry-run / --check / --uninstall / --update / --help 不进入选择框。
+      --keep-trellis 只控制不迁移旧 Trellis，仍会弹出选择框（除非用 --host / --dsh / --zcode 指定宿主）。
       检测到 Trellis 时：终端会询问是否导入；非交互环境需显式给 --import-trellis / --no-import-trellis。
       迁移会把 .trellis 与 Trellis 的 skills/agents/commands/hooks 移到 bak/trellis-<时间戳>/，
       不删除、可恢复；导入会把 md/txt 原样复制，并把 task.json / check.jsonl / implement.jsonl
@@ -50,6 +57,13 @@ function helpText() {
       覆盖或自动升级前备份到 .trail/.backups/；用户文件（voice、INDEX、config、任务记录、journal 等）始终保留。
       --help 看 trail update 的完整用法与退出码说明。
 
+卸载（全局命令）：
+  trail uninstall [--target <目录>] [--force] [--dry-run]
+      卸载已安装到当前 Git 项目的 Trail 受管文件、AGENTS 块、各宿主 Trail hooks/扩展/插件注册；
+      保留 .trail/ 下的任务记录、journal、voice、INDEX、config、NOW 等用户数据。
+      默认目标为当前 Git 仓库根（或 --target / 位置参数指定仓库根）；--force 删除被改过的受管文件，
+      --dry-run 只列出将移除的内容不写任何文件。在已全局安装 trail 的项目目录可直接运行。
+
 任务命令（在已安装 Trail 的项目内或子目录运行，会转交给项目的 .trail/trail.mjs）：
   new、approve、checkpoint、verify、review、close、next、resume、recall、status、doctor、panel
 
@@ -68,6 +82,7 @@ function helpText() {
   trail --help | -h | help  本帮助
 
 示例：
+  trail init
   trail init --host claude --host codex
   trail init --dsh
   trail --init dsh --import-trellis
@@ -122,6 +137,51 @@ function cmdInit(rest) {
     }
   }
   return runNode(INSTALLER, ['--init', ...args], { cwd: process.cwd() });
+}
+
+function cmdUninstall(rest) {
+  let parsed;
+  try {
+    parsed = parseArgs(rest, {
+      target: { type: 'string' },
+      force: { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
+      help: { type: 'boolean' },
+    });
+  } catch (err) {
+    console.error(`✗ ${err && err.message ? err.message : err}`);
+    return 2;
+  }
+  const { flags, positionals } = parsed;
+  if (flags.help) {
+    console.log('用法：trail uninstall [--target <目录>] [--force] [--dry-run]');
+    console.log('卸载已安装到当前 Git 项目的 Trail：移除受管文件、AGENTS 块、各宿主 Trail hooks/扩展/插件注册，保留 .trail/ 任务记录与用户数据。');
+    console.log('默认目标是当前 Git 仓库根；--target <目录> 或位置参数可指定仓库根（不是 git 根会报错）。');
+    console.log('--force 删除被改过的受管文件；--dry-run 只列出将移除的内容，不写任何文件。');
+    return 0;
+  }
+  if (positionals.length > 1) {
+    console.error(`✗ trail uninstall 最多接受一个目标位置参数（收到 ${positionals.join(' ')}）；用 trail uninstall --help 看用法。`);
+    return 2;
+  }
+  if (flags.target && positionals.length) {
+    console.error('✗ --target 与位置参数不能同时给出目标；只保留一个。');
+    return 2;
+  }
+  const targetArg = flags.target || positionals[0] || gitRoot(process.cwd());
+  if (!targetArg) {
+    console.error('✗ 当前目录不在 Git 仓库里，无法确定要卸载的项目；请进入项目根目录，或给 trail uninstall --target <目录>。');
+    return 1;
+  }
+  const target = path.resolve(process.cwd(), targetArg);
+  if (!fs.existsSync(path.join(target, '.trail')) || !fs.statSync(path.join(target, '.trail')).isDirectory()) {
+    console.error(`✗ ${target} 没有找到 .trail/ 目录，看起来还没有安装 Trail，无需卸载。`);
+    return 1;
+  }
+  const args = ['--uninstall', '--target', target];
+  if (flags.force) args.push('--force');
+  if (flags['dry-run']) args.push('--dry-run');
+  return runNode(INSTALLER, args, { cwd: process.cwd() });
 }
 
 function cmdRestore(rest) {
@@ -361,6 +421,7 @@ function main() {
   let rest = argv.slice(1);
   if (cmd === '--init') cmd = 'init';
   if (cmd === 'init') return cmdInit(rest);
+  if (cmd === 'uninstall') return cmdUninstall(rest);
   if (cmd === 'restore-trellis') return cmdRestore(rest);
   if (cmd === 'upgrade') return cmdUpgrade(rest);
   if (cmd === 'update') return cmdUpdate(rest);

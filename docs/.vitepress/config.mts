@@ -41,6 +41,7 @@ export default defineConfig({
             { text: '上手指南总览', link: '/guide/' },
             { text: '安装与首次使用', link: '/guide/getting-started' },
             { text: '在 harness 里使用', link: '/guide/usage' },
+            { text: '任务面板 Panel', link: '/guide/panel' },
             { text: '三档工作流', link: '/guide/tiers' },
             { text: '多会话与多工作区', link: '/guide/parallel-sessions' },
             { text: '已知限制与边界', link: '/guide/limitations' },
@@ -96,7 +97,7 @@ export default defineConfig({
 
     footer: {
       message: '面向个人开发者的仓库内 AI 编码工作流',
-      copyright: 'Trail · 内容以 GitHub 仓库的 README、技能与配置为准',
+      copyright: 'Trail · 内容以 GitHub 仓库的 README、skill 与配置为准',
     },
   },
 })

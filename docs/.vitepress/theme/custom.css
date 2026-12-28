@@ -439,3 +439,27 @@ body {
     margin-left: 0;
   }
 }
+
+/* Panel 页的真实截图：深色主题下用浅色边框承托，避免白底图片突兀。 */
+.vp-doc img.panel-shot {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 8px 0 12px;
+  border: 1px solid var(--trail-line);
+  border-radius: 10px;
+  background: #f5f6f8;
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.08);
+}
+
+.dark .vp-doc img.panel-shot {
+  border-color: var(--vp-c-border);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.vp-doc img.panel-shot + p {
+  margin-top: 0;
+  font-size: 0.86rem;
+  line-height: 1.7;
+  color: var(--trail-muted);
+}
