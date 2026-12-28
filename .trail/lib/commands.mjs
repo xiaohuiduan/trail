@@ -100,6 +100,8 @@ import {
   reviewTargetState,
 } from './gates.mjs';
 import { evaluateNext, formatNext } from './next.mjs';
+import { cmdPanel, panelHelpText } from './panel.mjs';
+export { cmdPanel };
 import { getHost, listHostIds } from './hosts.mjs';
 import { inspectHostHook, hookTrustHint } from './hooks.mjs';
 
@@ -184,6 +186,18 @@ export function helpText() {
   recall <词...>    在 .trail/ 与项目知识/文档中按关键词找原文（路径:行号）；顶部 frontmatter 的 status: superseded / superseded_by 会标出替代链（最多 5 跳）
   status            一屏看所有已发现工作区的活跃任务（本会话 / 其他会话标签 / 未认领 / 归属未知 + 目录）、可清理 worktree、最近归档/journal、当前仓库状态
   doctor            自检安装、技能、AGENTS 块、配置、hook、归属文件、NOW.md 跟踪与 Git 忽略/合并属性，以及各工作区活跃任务（多工作区各有任务是正常状态）
+  panel             只读任务面板：一屏查看任务状态与门禁；--json 输出数据，--port 启动本机网页服务
+      用法：trail panel [--json] [--repos <目录>...] [--all-repos] [--add-repo <目录>...] [--remove-repo <目录>...] [--list-repos] [--port <端口>] [--index <文件>]
+      只读：不修改任务记录、证据、journal、NOW.md 或 owner；只有 --add-repo / --remove-repo 写索引文件（默认 ~/.trail/panel-repos.json）
+      --json：stdout 只输出一份 JSON（tasks/repos/summary/skipped/warnings/index）；--repos 可重复或逗号分隔（默认只读当前仓库的主工作树与已注册 worktree）
+      --all-repos：读取索引内全部仓库（索引缺失/损坏时返回空任务并在 warnings 说明，不崩）
+      --add-repo <目录>：登记仓库到索引（绝对路径、去重）；--remove-repo <目录>：从索引移除（幂等）；损坏索引拒绝覆盖并退出 1
+      --list-repos：列出索引仓库与是否存在（--json 机器可读）
+      --port <端口>：启动只读网页服务，仅绑定 127.0.0.1（默认 0=自动分配）；页面无外部依赖，自包含 HTML/CSS/JS；Ctrl+C 停止
+      数据口径同 trail next：复用 approvalGate / checkGate / evidenceGate / reviewGate；仅当前仓库主工作树计算一次当前代码指纹并复用，
+      其他仓库/worktree 不代算当前代码指纹（freshness 标 unchecked）；归档任务按存档快照展示最终结果，缺文件/旧任务缺回执显示「未记录」；
+      损坏或无法读取的任务条目跳过并计入 skipped（含路径与原因）。
+      示例：trail panel --json  /  trail panel --port 0  /  trail panel --all-repos  /  trail panel --add-repo "../其他仓库"
 
 续接（共享技能 10 个：think / build / check / finish / continue / resume / recall / review / debug / gotchas）：
   trail-continue（各宿主的同名技能入口，支持 /trail-continue）是主 agent 的编排入口：显式续接，或用户说「继续 / 接着做 / 推进下一步」且有活跃任务时加载。
@@ -238,6 +252,8 @@ export function helpText() {
   node .trail/trail.mjs checkpoint --next "实现筛选接口 + 测试" --stage build
   node .trail/trail.mjs verify
   node .trail/trail.mjs review
+  node .trail/trail.mjs panel --json
+  node .trail/trail.mjs panel --port 0
   node .trail/trail.mjs verify --red --cmd "npm test -- --grep 复现"
   node .trail/trail.mjs close --type feat
   node .trail/trail.mjs close --quick --title "按钮文案改为保存" --why "与设计稿一致" --what "改 src/App.vue 按钮文案" --verify "npm test — 12 passed"

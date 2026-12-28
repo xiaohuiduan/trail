@@ -51,7 +51,17 @@ function helpText() {
       --help 看 trail update 的完整用法与退出码说明。
 
 任务命令（在已安装 Trail 的项目内或子目录运行，会转交给项目的 .trail/trail.mjs）：
-  new、approve、checkpoint、verify、review、close、next、resume、recall、status、doctor
+  new、approve、checkpoint、verify、review、close、next、resume、recall、status、doctor、panel
+
+  panel 任务面板（只读，默认只读当前仓库；支持多仓库与 worktree，归档任务按最终门禁展示）：
+    trail panel [--json] [--repos <目录>...] [--all-repos] [--add-repo <目录>...]
+                [--remove-repo <目录>...] [--list-repos] [--port <端口>] [--index <文件>]
+    --json                 stdout 只输出一份 JSON 数据（不启动网页服务）
+    --repos <目录>...      读取指定仓库（可重复或用逗号分隔）；--all-repos 读取索引里的全部仓库
+    --add-repo <目录>...   把仓库登记到索引；--remove-repo <目录> 从索引移除
+    --list-repos           列出索引仓库与是否存在；--index <文件> 指定索引（默认 ~/.trail/panel-repos.json）
+    --port <端口>          启动本机只读网页服务，仅绑定 127.0.0.1（默认 0=自动分配）
+    只读，不修改任务记录/证据/journal/owner；只有 --add-repo/--remove-repo 写索引文件；损坏索引拒绝覆盖。
 
 其它：
   trail --version | -v      显示版本

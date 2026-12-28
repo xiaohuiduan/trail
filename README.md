@@ -202,6 +202,7 @@ node .trail/trail.mjs close <id> --type feat
 | `recall <词…>` | 在 `.trail/` 与知识文档中做本地按行检索，输出 `路径:行号: 摘录` |
 | `status` | 一屏看所有已发现工作区的活跃任务（`本会话` / `其他会话 host:短哈希` / `未认领` / `归属未知` 与目录）、可清理 worktree、最近归档/ journal、未提交改动与检查配置 |
 | `doctor` | 自检 Git、受管文件、技能、命令、hooks、记录骨架、`NOW.md` 跟踪、Git 忽略与合并属性、归属文件与各工作区活跃任务（多工作区各有任务是正常状态） |
+| `panel [--json] [--repos <目录>…] [--all-repos] [--add-repo <目录>…] [--remove-repo <目录>…] [--list-repos] [--port <端口>] [--index <文件>]` | 只读任务面板：一屏查看活跃/归档任务、状态汇总与门禁明细；可启动仅绑定 `127.0.0.1` 的本机网页（`--port 0` 自动分配端口）；详见「任务面板」 |
 | `cleanup [--dry-run] [slug…]` | 只在主工作树运行：清理 `.trail/worktrees/<slug>` 下由 Trail 创建、已归档且无活跃任务、干净、分支 `trail/<slug>` 已合入主工作树当前分支、已注册且未 locked 的 worktree；不满足条件跳过并说明原因，`--dry-run` 只列出，不删归档/journal/任务记录，不提供强制删除 |
 
 `recall` 的多个词是 AND，纯本地词法匹配，不建向量库，也不读取宿主会话历史。知识文档顶部可写 frontmatter：
@@ -214,6 +215,41 @@ superseded_by: docs/current.md
 ```
 
 命中旧文档时会在原文前提示 `已取代：旧 → … → 现行`（最多跟 5 跳）；目标缺失、越出仓库、非文件、循环或链损坏会提示 `已取代关系异常`，不会自动改写旧文。结果达到 `--limit` 上限时会提示可能还有更多。
+
+## 任务面板
+
+`trail panel` 是只读的任务面板：默认汇总当前仓库（主工作树与已注册 worktree）的活跃任务和 `.trail/archive/` 下的归档任务，一屏显示状态汇总、任务表与门禁明细；状态与门禁口径同 `trail next`（复用批准、检查、证据、评审判定，不复制状态机），不读聊天历史，也不用 `state.next` 路由。
+
+```bash
+node .trail/trail.mjs panel --port 0                  # 启动本机只读网页（终端打印访问地址后保持运行）
+node .trail/trail.mjs panel --json                    # 只输出一份 JSON 数据（字段 tasks/repos/summary/skipped/warnings/index）
+node .trail/trail.mjs panel --repos ../项目A ../项目B  # 汇总多个指定仓库（可重复或用逗号分隔）
+node .trail/trail.mjs panel --add-repo ../项目B        # 把仓库登记到索引（只写索引文件）
+node .trail/trail.mjs panel --all-repos               # 读取索引里的全部仓库
+node .trail/trail.mjs panel --list-repos --json       # 查看索引里的仓库与目录是否存在
+node .trail/trail.mjs panel --remove-repo ../项目B     # 从索引移除（幂等）
+```
+
+选项：
+
+- `--json`：stdout 只输出一份可解析 JSON，不启动网页服务；告警与跳过条目放在 `warnings` / `skipped` 字段。
+- `--repos <目录>…`：显式给出要读取的仓库（可重复，或用逗号分隔多个目录）；默认只读当前仓库。`--repos` 与 `--all-repos` 同用时合并去重。
+- `--all-repos`：读取索引里登记的全部仓库（仓库内仍按主工作树 + 已注册 worktree + 归档读取）。索引文件缺失或损坏时任务为空，`index.state` 为 `missing` / `corrupt`，原因写入 `warnings`，退出码仍为 0，不自动创建或修改索引。
+- `--add-repo <目录>` / `--remove-repo <目录>`：只修改索引文件（默认 `~/.trail/panel-repos.json`，不进入任何仓库）；写入去重后的绝对路径，重复登记不重复写入，移除幂等；不读取任务、不启动服务、不碰被登记仓库的 `.trail/`。索引损坏（非法 JSON 或结构不符）时写操作拒绝覆盖并退出 1，原文件保持不变。
+- `--list-repos`：列出索引里的仓库路径与目录是否存在；`--json` 输出机器可读列表。索引损坏时退出 1，缺失时视为空列表退出 0。
+- `--index <文件>`：指定索引文件路径（默认 `~/.trail/panel-repos.json`）；相对路径按当前目录解析。
+- `--port <端口>`：启动只读 HTTP 服务，**仅绑定 `127.0.0.1`**；默认 `0` 表示自动分配空闲端口，启动后终端打印实际地址。端口非法或不可用时退出 1 并在 stderr 说明原因。网页只提供 `GET`/`HEAD` 的 `/` 页面，其它方法返回 405，不提供写入接口；按 `Ctrl+C` 停止后端口释放，不残留进程。
+
+页面与只读保证：
+
+- 页面是自包含 HTML（内联 CSS/JS，无 CDN、无外部字体或脚本），中文界面：顶部仓库连接数、五张汇总卡（全部任务 / 运行中 / 等待批准 / 阻塞 / 已完成）、状态标签、仓库/档位/搜索筛选、任务表与右侧详情抽屉；点「刷新」重新 `GET` 页面读取最新数据，页面不自动轮询。
+- 所有来自任务记录的文本都先转义再进入 HTML；嵌入页面的 JSON 也转义 `<` `>` `&`，标题里的 `<script>` 或引号不会被执行或注入。
+- **只读**：读取不修改任务记录、证据、`journal`、`NOW.md`，也不创建 `.trail/.runtime/owners/` 或任何归属、锁文件；面板不会 claim 任务。唯一会写文件的是显式的 `--add-repo` / `--remove-repo`（只写索引）。
+- 数据口径与 `trail next` 一致，但每行只按任务自身状态判定，不套用「当前工作区/会话归属」门禁：同一仓库的多个 worktree 各列自己的任务并标出工作区路径，不同仓库的同名任务 ID 以仓库路径与 `dirKey` 区分。
+- **当前代码指纹**：只有面板所在仓库的主工作树会计算一次当前代码指纹并在该次读取内复用（用于标出证据/检查/评审是否过期）；其他仓库、已注册 worktree 与归档任务不计算当前工作树指纹，`freshness` 标 `unchecked` / `archived`，只展示已存记录，不把别人仓库正在变化的文件误报成错误，也不代其他工作区重算。只读操作不会写 `NOW.md` 或任何运行时文件。
+- **归档任务的最终门禁**：按存档快照展示收尾时的结果，不重算当前工作树指纹、不按当前配置的检查项/评审规则反推旧任务。存档没有 `check.md` / `review.md` / `evidence.md`（或仍是占位模板）时对应 `ok` 为 `null`（显示「未记录」），不伪装成通过或失败；旧任务缺 `trail-check` / `trail-review` 回执或 `review-pack.md` 时按存档结论展示并在 `notes` 说明；回执损坏、多条或互相矛盾仍标为需复核。归档任务状态为 `已完成`，下一步动作 `done`，`approved.at` 沿用存档记录（旧任务没有 `approved_at` 时为 `null`，不报成活跃任务或待批准）。
+- **损坏条目**：缺少 `state.md`、`state.md` 不是文件/无法解析、缺少 frontmatter、目录不可读，或某条任务评估失败时，跳过该条并写入 `skipped`（含 `path`、`reason`，`kind: 'task'`）与 `skippedCount`，其余任务照常展示，整个命令不因单条损坏而失败。仓库目录不存在或未安装 Trail（缺 `.trail`）时该仓库标为 `available: false` 并在 `repos[].error` 与 `warnings` 说明，其它仓库继续。
+- 配置 `.trail/config.json` 无法读取时按默认配置展示该仓库门禁并写入 `warnings`；仓库不是 Git 仓库时工作区发现回退为只读主目录。
 
 ## 记录在哪，怎么续接
 

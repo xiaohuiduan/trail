@@ -18,6 +18,7 @@ import {
   cmdStatus,
   cmdRecall,
   cmdDoctor,
+  cmdPanel,
 } from './lib/commands.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -36,6 +37,7 @@ const USAGE_HINT = [
   ['recall', 'recall <词...> [--limit 10]'],
   ['status', 'status'],
   ['doctor', 'doctor'],
+  ['panel', 'panel [--json] [--repos <目录>...] [--all-repos] [--add-repo <目录>...] [--remove-repo <目录>...] [--list-repos] [--port <端口>] [--index <文件>]'],
 ];
 
 async function main() {
@@ -76,6 +78,8 @@ async function main() {
       return cmdRecall(ROOT, rest);
     case 'doctor':
       return cmdDoctor(ROOT, rest);
+    case 'panel':
+      return await cmdPanel(ROOT, rest);
     default: {
       console.error(`未知命令：${cmd}`);
       console.error('');

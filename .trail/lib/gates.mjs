@@ -156,17 +156,32 @@ function isWeakEvidence(raw) {
  * 证据分析（只读）：最新 Run 的结论、配置检查覆盖、当前代码指纹与范围摘要。
  * 一份证据只有绑定当前范围、当前代码指纹且覆盖全部配置检查才算可用于检查。
  */
-export function analyzeEvidence(root, task, config) {
+export function analyzeEvidence(root, task, config, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
   const errors = [];
   const log = readEvidenceLog(root, task.dir);
   const ev = log.latest;
   const scope = computeScopeFingerprint(task);
+  // 只读面板的跨仓库/归档评估：skipFingerprints 不计算当前工作树指纹；
+  // skipScopeCheck 只用于归档快照（旧任务证据可能没有范围摘要）。
+  // fingerprintState 允许调用方在同一工作区只计算一次当前指纹并复用。
+  const skipFingerprints = Boolean(opts.skipFingerprints);
+  const skipScopeCheck = Boolean(opts.skipScopeCheck);
+  const skipConfigCoverage = Boolean(opts.skipConfigCoverage);
   let current = null;
   let fpError = null;
-  try {
-    current = computeFingerprints(root, config);
-  } catch (err) {
-    fpError = err.message || String(err);
+  if (!skipFingerprints) {
+    const provided = opts.fingerprintState;
+    if (provided && typeof provided === 'object') {
+      current = provided.current || null;
+      fpError = provided.error ? String(provided.error) : null;
+    } else {
+      try {
+        current = computeFingerprints(root, config);
+      } catch (err) {
+        fpError = err.message || String(err);
+      }
+    }
   }
   if (log.latestError) errors.push(`evidence.md 最近一条验证记录无法确认（${log.latestError}）；重新运行 trail verify`);
   if (log.latestRunDuplicated) {
@@ -179,7 +194,7 @@ export function analyzeEvidence(root, task, config) {
     if (ev.result !== 'pass') {
       errors.push(`最新一次 verify 的结果不是 pass（当前：${ev.result || '未知'}）；重新运行 trail verify 取通过证据`);
     }
-    if (config && Array.isArray(config.checks) && config.checks.length > 0) {
+    if (!skipConfigCoverage && config && Array.isArray(config.checks) && config.checks.length > 0) {
       const expectedNames = config.checks.map((c, i) => normalizeCheck(c, i).name);
       const ran = new Set((Array.isArray(ev.checks) ? ev.checks : []).map((c) => c.name));
       const missing = expectedNames.filter((n) => !ran.has(n));
@@ -187,12 +202,20 @@ export function analyzeEvidence(root, task, config) {
         errors.push(`最新证据 Run ${ev.run} 没有覆盖全部配置的检查（缺少 ${missing.join('、')}）；请运行不带 --name / --cmd 的 trail verify`);
       }
     }
-    if (fpError) errors.push(`无法计算当前代码指纹：${fpError}`);
+    if (skipFingerprints) {
+      if (!skipScopeCheck && scope.ok) {
+        if (typeof ev.scopeFingerprint !== 'string' || !ev.scopeFingerprint) {
+          errors.push(`最新证据 Run ${ev.run} 缺范围摘要（旧版证据，不能用于当前检查）；重新运行 trail verify`);
+        } else if (ev.scopeFingerprint !== scope.value) {
+          errors.push(`证据已过期：最新证据 Run ${ev.run} 的范围摘要与当前批准范围不一致（brief/design/plan 有变化或已重新批准）；重新运行 trail verify`);
+        }
+      }
+    } else if (fpError) errors.push(`无法计算当前代码指纹：${fpError}`);
     else if (current) {
       if (ev.codeFingerprint !== current.codeFingerprint) {
         errors.push(`证据已过期：最新证据 Run ${ev.run} 的代码指纹与当前代码/配置/运行时不一致（验证后有改动）；重新运行 trail verify`);
       }
-      if (scope.ok) {
+      if (!skipScopeCheck && scope.ok) {
         if (typeof ev.scopeFingerprint !== 'string' || !ev.scopeFingerprint) {
           errors.push(`最新证据 Run ${ev.run} 缺范围摘要（旧版证据，不能用于当前检查）；重新运行 trail verify`);
         } else if (ev.scopeFingerprint !== scope.value) {
@@ -207,8 +230,8 @@ export function analyzeEvidence(root, task, config) {
 /**
  * 与 trail close / next 共用证据硬门：最新结果 pass、配置检查覆盖、代码指纹与范围摘要。
  */
-export function evidenceGate(root, task, config) {
-  const a = analyzeEvidence(root, task, config);
+export function evidenceGate(root, task, config, options = {}) {
+  const a = analyzeEvidence(root, task, config, options);
   let state = 'ok';
   if (a.log.latestError) state = 'invalid';
   else if (!a.ev) state = 'missing';
@@ -223,7 +246,7 @@ export function evidenceGate(root, task, config) {
  * 检查报告还必须带恰好一条 trail-check 回执，且指向最新通过证据 Run，
  * 该 Run 的代码指纹与范围摘要都要等于当前值。
  */
-export function checkGate(root, task, config) {
+export function checkGate(root, task, config, options = {}) {
   const acs = parseBriefAcs(readTaskFile(task, 'brief.md'));
   const check = readTaskFile(task, 'check.md');
   const errors = [];
@@ -249,22 +272,26 @@ export function checkGate(root, task, config) {
     if (verdict === 'pass' && errors.length === 0) reportOk = true;
   }
 
-  const binding = checkBinding(root, task, config, check);
+  const binding = checkBinding(root, task, config, check, options);
   for (const e of binding.errors) if (!errors.includes(e)) errors.push(e);
   if (reportOk && binding.errors.length === 0) state = 'passed';
   return { check, parsed, verdict, acs, errors, state, binding };
 }
 
-function checkBinding(root, task, config, checkText) {
+function checkBinding(root, task, config, checkText, options = {}) {
   const errors = [];
   const receipt = parseMachineLine(checkText, 'trail-check');
-  const analysis = analyzeEvidence(root, task, config);
+  const analysis = analyzeEvidence(root, task, config, options);
   for (const e of analysis.errors) if (!errors.includes(e)) errors.push(e);
   let evidenceRun = null;
   if (!receipt.ok) {
-    errors.push(
-      `check.md 回执未确认：${receipt.error}；检查者需在 check.md 写一条 trail-check 机器回执（如 <!-- trail-check {"evidenceRun": 3} -->，N 为所依据的最新通过证据 Run）`,
-    );
+    // 归档快照可容忍完全缺回执的旧任务；回执损坏或多条仍不通过。
+    const optionalMissing = Boolean(options.optionalReceipt) && receipt.state === 'missing';
+    if (!optionalMissing) {
+      errors.push(
+        `check.md 回执未确认：${receipt.error}；检查者需在 check.md 写一条 trail-check 机器回执（如 <!-- trail-check {"evidenceRun": 3} -->，N 为所依据的最新通过证据 Run）`,
+      );
+    }
   } else {
     const n = receipt.value.evidenceRun;
     if (!Number.isInteger(n) || n < 1) {
@@ -298,7 +325,7 @@ function sameTarget(a, b) {
  * 计算正式审阅目标（只读）：范围摘要 + 当前代码指纹 + 最新通过且覆盖全部配置检查的证据 Run。
  * 只有批准有效、最新证据通过且现有检查已绑定该 Run 时才返回 ok。
  */
-export function reviewTargetState(root, task, config) {
+export function reviewTargetState(root, task, config, options = {}) {
   const errors = [];
   const push = (e) => {
     if (e && !errors.includes(e)) errors.push(e);
@@ -308,9 +335,9 @@ export function reviewTargetState(root, task, config) {
     if (approval.state === 'missing') push('尚未获得用户批准：用户明确同意后运行 trail approve --note "<用户原话>"');
     else for (const e of approval.errors) push(e);
   }
-  const cg = checkGate(root, task, config);
+  const cg = checkGate(root, task, config, options);
   for (const e of cg.errors) push(e);
-  const a = cg.binding ? cg.binding.analysis : analyzeEvidence(root, task, config);
+  const a = cg.binding ? cg.binding.analysis : analyzeEvidence(root, task, config, options);
   for (const e of a.errors) push(e);
   let target = null;
   if (approval.ok && cg.state === 'passed' && cg.errors.length === 0 && a.ev && a.current && a.scope.ok) {
@@ -323,18 +350,56 @@ export function reviewTargetState(root, task, config) {
   return { ok: Boolean(target) && errors.length === 0, target, errors, approval, evidence: a, check: cg };
 }
 
-/** 与 trail close 共用 review.md 门：是否需要、结论、未关闭阻塞，以及评审包/回执/当前目标三者绑定。 */
-export function reviewGate(root, task, config) {
-  const req = reviewRequirement(root, task, config);
+/**
+ * 与 trail close 共用 review.md 门：是否需要、结论、未关闭阻塞，以及评审包/回执/当前目标三者绑定。
+ * 默认行为不变。只读面板追加两个向后兼容的选项：
+ * - skipFingerprints：不计算当前代码指纹的仓库，仅核对回执之间的目标与已存证据/范围，freshness 标「未核对当前代码」；
+ * - archiveSnapshot：归档快照，不按当前配置/工作树重算是否要求评审与当前目标；缺回执的旧任务按存档结论展示（记录在 binding.notes），
+ *   完全缺 review.md 时返回 ok:null（未记录），不伪装成需要评审或通过。
+ */
+export function reviewGate(root, task, config, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const archive = Boolean(opts.archiveSnapshot);
+  const skipFp = archive || Boolean(opts.skipFingerprints);
   const reviewText = readTaskFile(task, 'review.md');
-  if (!req.required) {
-    return { required: false, ok: true, state: 'not-required', errors: [], req, reviewText, parsed: null, verdict: null };
+  const missingReview = !reviewText || isPlaceholder(reviewText) || reviewText.includes('待填写');
+  let req;
+  if (archive) {
+    if (missingReview) {
+      return {
+        required: false,
+        ok: null,
+        state: 'unrecorded',
+        errors: [],
+        req: { required: false, reason: '存档没有独立评审记录' },
+        reviewText,
+        parsed: null,
+        verdict: null,
+        freshness: 'archived',
+      };
+    }
+    req = { required: true, reason: '存档有独立评审记录' };
+  } else {
+    req = reviewRequirement(root, task, config);
+    if (!req.required) {
+      return { required: false, ok: true, state: 'not-required', errors: [], req, reviewText, parsed: null, verdict: null };
+    }
+    if (missingReview) {
+      return {
+        required: true,
+        ok: false,
+        state: 'needed',
+        errors: [
+          `按评审规则本任务需要独立评审（${req.reason}）：待批准范围、最新证据与检查报告均有效后，运行 trail review --prepare 生成评审包（首次缺 review.md 时可自动出包），派 review 子代理写 review.md（无子代理能力时主 agent 降级审查并注明非独立）`,
+        ],
+        req,
+        reviewText,
+        parsed: null,
+        verdict: null,
+      };
+    }
   }
   const errors = [];
-  if (!reviewText || isPlaceholder(reviewText) || reviewText.includes('待填写')) {
-    errors.push(`按评审规则本任务需要独立评审（${req.reason}）：待批准范围、最新证据与检查报告均有效后，运行 trail review --prepare 生成评审包（首次缺 review.md 时可自动出包），派 review 子代理写 review.md（无子代理能力时主 agent 降级审查并注明非独立）`);
-    return { required: true, ok: false, state: 'needed', errors, req, reviewText, parsed: null, verdict: null };
-  }
   const pr = parseReview(reviewText);
   if (!['pass', 'pass-with-notes'].includes(pr.verdict)) {
     errors.push(`review.md 的结论不是 pass/pass-with-notes（当前：${pr.verdict || '未填写'}；需要评审：${req.reason}）`);
@@ -351,33 +416,60 @@ export function reviewGate(root, task, config) {
   else if (['pass', 'pass-with-notes'].includes(pr.verdict)) state = 'passed';
   else state = 'needed';
 
-  const binding = { pack: null, receipt: null, expected: null, errors: [] };
+  const binding = { pack: null, receipt: null, expected: null, errors: [], notes: [], freshness: archive ? 'archived' : skipFp ? 'unchecked' : 'verified' };
   const packText = readTaskFile(task, 'review-pack.md');
   const packLine = parseMachineLine(packText, 'trail-review-pack');
   const packTarget = packLine.ok ? canonicalTarget(packLine.value) : null;
   if (!packLine.ok) {
-    binding.errors.push(`正式评审包 review-pack.md 未确认：${packLine.error}；由主 agent 运行 trail review --prepare 生成绑定当前范围、代码指纹与证据 Run 的目标`);
+    if (archive && packLine.state === 'missing') {
+      binding.notes.push('存档缺 review-pack.md 机器回执，按存档评审结论展示');
+    } else {
+      binding.errors.push(`正式评审包 review-pack.md 未确认：${packLine.error}；由主 agent 运行 trail review --prepare 生成绑定当前范围、代码指纹与证据 Run 的目标`);
+    }
   } else if (!packTarget) {
     binding.errors.push('review-pack.md 的 trail-review-pack 回执无效：需要 scopeFingerprint（64 位十六进制）、codeFingerprint（16 位十六进制）、evidenceRun 正整数');
   }
   const receiptLine = parseMachineLine(reviewText, 'trail-review');
   const receiptTarget = receiptLine.ok ? canonicalTarget(receiptLine.value) : null;
   if (!receiptLine.ok) {
-    binding.errors.push(`review.md 评审回执未确认：${receiptLine.error}；reviewer 需把 review-pack.md 的审阅目标写成一条 trail-review 机器回执，并替换旧回执`);
+    if (archive && receiptLine.state === 'missing') {
+      binding.notes.push('存档缺 review.md 的 trail-review 回执，按存档评审结论展示');
+    } else {
+      binding.errors.push(`review.md 评审回执未确认：${receiptLine.error}；reviewer 需把 review-pack.md 的审阅目标写成一条 trail-review 机器回执，并替换旧回执`);
+    }
   } else if (!receiptTarget) {
     binding.errors.push('review.md 的 trail-review 回执无效：需要与评审包相同的 scopeFingerprint、codeFingerprint、evidenceRun');
   }
-  const ts = reviewTargetState(root, task, config);
-  binding.expected = ts.target;
   binding.pack = packTarget ? { raw: packLine.value, target: packTarget } : null;
   binding.receipt = receiptTarget ? { raw: receiptLine.value, target: receiptTarget } : null;
-  if (!ts.target) {
-    binding.errors.push('无法确认当前审阅目标：批准范围、最新证据或检查报告未通过/未绑定；先补齐这些门，再运行 trail review --prepare');
-  } else if (packTarget && receiptTarget) {
-    if (!sameTarget(packTarget, ts.target)) {
-      binding.errors.push('评审已过期：review-pack.md 的目标与当前批准范围、代码指纹或最新证据 Run 不一致；运行 trail review --prepare 重出包，由 reviewer 做 scoped 复审并更新 review.md 回执');
-    } else if (!sameTarget(receiptTarget, ts.target)) {
-      binding.errors.push('评审回执已过期：review.md 的 trail-review 目标不是当前审阅对象（范围、代码或证据 Run 已变化，或仍是旧回执）；运行 trail review --prepare 后由 reviewer 做 scoped 复审并替换旧回执');
+  if (skipFp) {
+    const analysis = analyzeEvidence(root, task, config, opts);
+    const scope = analysis.scope;
+    const latestRun = analysis.ev ? analysis.ev.run : null;
+    binding.expected = { scopeFingerprint: scope.ok ? scope.value : null, codeFingerprint: null, evidenceRun: latestRun };
+    if (packTarget && receiptTarget) {
+      if (!sameTarget(packTarget, receiptTarget)) {
+        binding.errors.push('评审包与评审回执的审阅目标不一致：review-pack.md 与 review.md 的 scopeFingerprint、codeFingerprint、evidenceRun 必须相同');
+      } else {
+        if (latestRun !== null && receiptTarget.evidenceRun !== latestRun) {
+          binding.errors.push(`评审回执已过期：review.md 的 trail-review 指向证据 Run ${receiptTarget.evidenceRun}，但最新证据是 Run ${latestRun}`);
+        }
+        if (!archive && scope.ok && receiptTarget.scopeFingerprint !== scope.value) {
+          binding.errors.push('评审已过期：review.md 的回执范围摘要与当前批准范围不一致；运行 trail review --prepare 重出包，由 reviewer 做 scoped 复审并更新 review.md 回执');
+        }
+      }
+    }
+  } else {
+    const ts = reviewTargetState(root, task, config, opts);
+    binding.expected = ts.target;
+    if (!ts.target) {
+      binding.errors.push('无法确认当前审阅目标：批准范围、最新证据或检查报告未通过/未绑定；先补齐这些门，再运行 trail review --prepare');
+    } else if (packTarget && receiptTarget) {
+      if (!sameTarget(packTarget, ts.target)) {
+        binding.errors.push('评审已过期：review-pack.md 的目标与当前批准范围、代码指纹或最新证据 Run 不一致；运行 trail review --prepare 重出包，由 reviewer 做 scoped 复审并更新 review.md 回执');
+      } else if (!sameTarget(receiptTarget, ts.target)) {
+        binding.errors.push('评审回执已过期：review.md 的 trail-review 目标不是当前审阅对象（范围、代码或证据 Run 已变化，或仍是旧回执）；运行 trail review --prepare 后由 reviewer 做 scoped 复审并替换 review.md 回执');
+      }
     }
   }
   for (const e of binding.errors) if (!errors.includes(e)) errors.push(e);
@@ -394,6 +486,7 @@ export function reviewGate(root, task, config) {
     parsed: pr,
     verdict: pr.verdict,
     binding,
-    target: ts.target,
+    target: skipFp ? null : binding.expected,
+    freshness: skipFp ? (archive ? 'archived' : 'unchecked') : 'verified',
   };
 }

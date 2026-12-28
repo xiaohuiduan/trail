@@ -49,7 +49,8 @@ function switchReason(targets, session) {
   return `本会话在别的工作区拥有 ${targets.length} 个活跃任务：${refs}。${cd}主根不代它判定，也不计算它的证据指纹。`;
 }
 
-function evaluateWritable(root, task, config) {
+function evaluateWritable(root, task, config, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
   const blockers = String(task.blockers || '').trim();
   if (blockers) {
     return decide(
@@ -111,7 +112,7 @@ function evaluateWritable(root, task, config) {
   }
 
   // 先用已完成的 check.md 结论，再看证据与评审；阶段字段不能越过这些门。
-  const cg = checkGate(root, task, config);
+  const cg = checkGate(root, task, config, opts);
   if (cg.state === 'failed') {
     return decide('trail-build', '检查报告结论为 fail；回到 trail-build 修复，修好后重跑 trail verify 与检查。', false, task);
   }
@@ -124,7 +125,7 @@ function evaluateWritable(root, task, config) {
     );
   }
 
-  const eg = evidenceGate(root, task, config);
+  const eg = evidenceGate(root, task, config, opts);
   if (!eg.ok) {
     return decide(
       'trail-check',
@@ -134,7 +135,7 @@ function evaluateWritable(root, task, config) {
     );
   }
 
-  const rg = reviewGate(root, task, config);
+  const rg = reviewGate(root, task, config, opts);
   if (rg.state === 'needed' || rg.state === 'stale') {
     return decide(
       'trail-review',
@@ -162,6 +163,16 @@ function evaluateWritable(root, task, config) {
     task,
     true,
   );
+}
+
+/**
+ * 单个活跃任务的只读下一步判定（面板复用）：不按工作区/会话归属门禁改写动作，
+ * 只按该任务本身的批准、阶段、检查、证据与评审状态给出 trail next 同口径建议。
+ * options 透传给 gates 的只读评估选项（skipFingerprints / fingerprintState 等）；
+ * 默认不传时与 evaluateNext 内部使用的判定完全一致。
+ */
+export function evaluateTaskNext(root, task, config, options = {}) {
+  return evaluateWritable(root, task, config, options);
 }
 
 /**
