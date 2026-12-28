@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Trail">
+  <rect width="64" height="64" rx="14" fill="#1d4d35"/>
+  <path d="M18 47V17h27v8H28v22z" fill="#f7f5ee"/>
+  <circle cx="45" cy="43" r="6" fill="#d9b281"/>
+</svg>

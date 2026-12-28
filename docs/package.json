@@ -1,0 +1,13 @@
+{
+  "name": "trail-pages",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Trail 的中文介绍站，使用 VitePress 构建",
+  "scripts": {
+    "build": "vitepress build .",
+    "preview": "vitepress preview ."
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4"
+  }
+}
