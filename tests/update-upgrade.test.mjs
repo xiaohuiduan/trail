@@ -14,6 +14,7 @@ import {
   write,
   exists,
   cleanEnv,
+  hostFlags,
 } from './helpers.mjs';
 import { sha256FileCanonical, sha256TextCanonical } from '../.trail/lib/util.mjs';
 import { resolveConflictsInteractive, doUpdate } from '../install.mjs';
@@ -93,7 +94,7 @@ function backups(repo) {
 
 /** 两个冲突（A/B 按受管清单顺序）+ 一个可自动升级的旧文件 + 旧 kitVersion。 */
 function setupConflicts(repo) {
-  installRepo(repo);
+  installRepo(repo, { extra: ['--dsh', '--zcode'] });
   markOld(repo, [UPGRADE_REL]);
   const editA = userEdit(repo, CONFLICT_REL_A);
   const editB = userEdit(repo, CONFLICT_REL_B);
@@ -301,7 +302,7 @@ test('AC-1/AC-2 trail upgrade 实际执行：传参、透传 npm 退出码、失
 test('AC-3 未改过的受管文件升级、改过的保留并报告冲突、用户数据不变；解决后重跑幂等', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const olds = markOld(repo, [UPGRADE_REL]);
     const userEditContent = userEdit(repo, CONFLICT_REL);
     const userVoice = userEdit(repo, '.trail/voice.md', '\n我的语气。\n');
@@ -371,7 +372,7 @@ test('AC-3 未改过的受管文件升级、改过的保留并报告冲突、用
 test('AC-3/AC-8 缺失的受管文件补装；CRLF 工作区不算冲突；self 文件不冲突', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     markOld(repo, [UPGRADE_REL_2]);
     const m = readManifest(repo);
     m.kitVersion = '0.1.0';
@@ -418,7 +419,7 @@ test('AC-3/AC-8 缺失的受管文件补装；CRLF 工作区不算冲突；self 
 test('AC-5 --dry-run 只预览、不写文件、不询问、不推进版本；冲突也退出 0', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     markOld(repo, [UPGRADE_REL]);
     userEdit(repo, CONFLICT_REL);
     const m = readManifest(repo);
@@ -468,7 +469,7 @@ test('AC-4/AC-5 非交互冲突策略：--force 备份后覆盖；--create-new �
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       const olds = markOld(repo, [UPGRADE_REL]);
       const edit = userEdit(repo, CONFLICT_REL);
       const m = readManifest(repo);
@@ -497,7 +498,7 @@ test('AC-4/AC-5 非交互冲突策略：--force 备份后覆盖；--create-new �
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       markOld(repo, [UPGRADE_REL]);
       const edit = userEdit(repo, CONFLICT_REL);
       const m = readManifest(repo);
@@ -541,7 +542,7 @@ test('AC-4/AC-5 非交互冲突策略：--force 备份后覆盖；--create-new �
       // --skip-all：不改原文件、不写 .new、不改哈希、退出 1。
       const other = makeRepo();
       try {
-        installRepo(other);
+        installRepo(other, { extra: ['--dsh', '--zcode'] });
         markOld(other, [UPGRADE_REL]);
         const edit2 = userEdit(other, CONFLICT_REL);
         const m2 = readManifest(other);
@@ -570,7 +571,7 @@ test('AC-4/AC-5 非交互冲突策略：--force 备份后覆盖；--create-new �
 test('AC-6 版本防降级：项目更新时拒绝且不写；--allow-downgrade 刷新并更新版本', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     markOld(repo, [UPGRADE_REL]);
     const m = readManifest(repo);
     m.kitVersion = '9.9.9';
@@ -612,7 +613,7 @@ test('AC-6 同版本无变化不写文件；旧清单缺 kitVersion/无法解析
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       const before = snapshot(repo);
       let r = runUpdate(repo, []);
       assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -632,7 +633,7 @@ test('AC-6 同版本无变化不写文件；旧清单缺 kitVersion/无法解析
   for (const variant of ['missing', 'prerelease', 'garbage']) {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       markOld(repo, [UPGRADE_REL]);
       const m = readManifest(repo);
       if (variant === 'missing') delete m.kitVersion;
@@ -654,7 +655,7 @@ test('AC-6 同版本无变化不写文件；旧清单缺 kitVersion/无法解析
 test('AC-6/AC-7 旧清单没有 hosts 字段：沿用 dsh + zcode 兼容且不改变宿主集合', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     markOld(repo, [UPGRADE_REL]);
     const m = readManifest(repo);
     delete m.hosts;
@@ -714,7 +715,7 @@ test('AC-7 未安装/非 Git/清单缺失或损坏：清晰错误、非零退出
   for (const kind of ['bad-json', 'files-null', 'files-array', 'files-string']) {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       markOld(repo, [UPGRADE_REL]);
       if (kind === 'bad-json') write(repo, MANIFEST, '{ not json');
       else {
@@ -739,7 +740,7 @@ test('AC-7 未安装/非 Git/清单缺失或损坏：清晰错误、非零退出
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       const r = runNode([path.join(repo, '.trail', 'trail.mjs'), 'update'], { cwd: repo, allowFail: true });
       assert.equal(r.status, 2, r.stdout + r.stderr);
       assert.match(r.stderr, /未知命令：update/);
@@ -760,7 +761,7 @@ test('AC-7 未安装/非 Git/清单缺失或损坏：清晰错误、非零退出
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       let r = runUpdate(path.join(repo, 'src'), []);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /已是最新/);
@@ -1007,7 +1008,7 @@ test('AC-3 返工 Major 2：备份/写入失败后重试收敛到 --check 0，�
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       const olds = markOld(repo, ['.zcode/commands/trail-debug.md', '.agents/skills/trail-check/SKILL.md']);
       const m = readManifest(repo);
       m.kitVersion = '0.1.0';
@@ -1039,7 +1040,7 @@ test('AC-3 返工 Major 2：备份/写入失败后重试收敛到 --check 0，�
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       markOld(repo, [UPGRADE_REL]);
       const m = readManifest(repo);
       m.kitVersion = '0.1.0';
@@ -1066,7 +1067,7 @@ test('AC-3 返工 Major 2：备份/写入失败后重试收敛到 --check 0，�
   {
     const repo = makeRepo();
     try {
-      installRepo(repo);
+      installRepo(repo, { extra: ['--dsh', '--zcode'] });
       const oldHash = readManifest(repo).files[UPGRADE_REL];
       const m = readManifest(repo);
       m.kitVersion = '0.1.0';
@@ -1095,7 +1096,7 @@ test('AC-4/AC-5 返工 Major 3：--no-hooks 项目不补装被跳过的扩展/�
   for (const host of ['omp', 'pi', 'opencode']) {
     const repo = makeRepo();
     try {
-      const r0 = runInstall(repo, ['--host', host, '--no-hooks']);
+      const r0 = runInstall(repo, hostFlags(host, '--no-hooks'));
       assert.equal(r0.status, 0, r0.stdout + r0.stderr);
       const hookFile = host === 'omp'
         ? '.omp/extensions/trail/index.ts'
@@ -1124,7 +1125,7 @@ test('AC-4/AC-5 返工 Major 3：--no-hooks 项目不补装被跳过的扩展/�
   {
     const repo = makeRepo();
     try {
-      const r0 = runInstall(repo, ['--host', 'pi']);
+      const r0 = runInstall(repo, hostFlags('pi'));
       assert.equal(r0.status, 0, r0.stdout + r0.stderr);
       const hookFile = '.pi/extensions/trail/index.ts';
       const tpl = read(KIT, '.trail/hook-templates/pi/index.ts');

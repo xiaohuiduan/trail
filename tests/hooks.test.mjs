@@ -21,6 +21,7 @@ import {
   writeDecisions,
   writePitfalls,
   KIT,
+  hostFlags,
 } from './helpers.mjs';
 import {
   runHook,
@@ -79,13 +80,13 @@ function makeUnicodeRepo() {
   write(base, 'src/app.js', 'const value = 1;\n');
   git(base, ['add', '-A']);
   git(base, ['commit', '-m', 'chore: init']);
-  installRepo(base);
+  installRepo(base, { extra: ['--dsh', '--zcode'] });
   return base;
 }
 
 function setupActiveTask({ hosts = ['claude-code'], sessionEnv = null, title = '钩子演示任务', tier = 'standard' } = {}) {
   const repo = makeRepo();
-  installRepo(repo, { extra: ['--host', hosts.join(',')] });
+  installRepo(repo, { extra: hostFlags(hosts.join(',')) });
   const envOpt = sessionEnv ? { env: sessionEnv } : {};
   runTrail(repo, ['new', 'hook-task', '--title', title, '--tier', tier], envOpt);
   const id = activeTaskId(repo);
@@ -283,7 +284,7 @@ test('AC-4 hook 入口对 JSON 宿主输出续接卡/面包屑：≤2000 字、�
   {
     const repo = makeRepo();
     try {
-      installRepo(repo, { extra: ['--host', 'claude,pi'] });
+      installRepo(repo, { extra: hostFlags('claude,pi') });
       for (const [args, input] of [
         [['--host', 'claude-code'], JSON.stringify({ hook_event_name: 'SessionStart' })],
         [['--host', 'claude-code'], JSON.stringify({ hook_event_name: 'UserPromptSubmit' })],
@@ -304,7 +305,7 @@ test('AC-4 hook 入口对 JSON 宿主输出续接卡/面包屑：≤2000 字、�
   {
     const repo = makeRepo();
     try {
-      installRepo(repo, { extra: ['--host', 'codex'] });
+      installRepo(repo, { extra: hostFlags('codex') });
       const q = runTrail(repo, [
         'close', '--quick', '--title', '小修记录', '--why', '验证 hook 历史', '--what', '写 journal', '--verify', 'none', '--no-commit',
       ]);
@@ -617,7 +618,7 @@ test('AC-4 Pi/OMP 扩展与 OpenCode V2 插件：生成代码结构、mock 宿�
     {
       const fresh = makeRepo();
       try {
-        installRepo(fresh, { extra: ['--host', 'pi'] });
+        installRepo(fresh, { extra: hostFlags('pi') });
         const src = read(fresh, '.pi/extensions/trail/index.ts');
         const tmp = path.join(os.tmpdir(), `trail-pi-empty-${process.pid}-${Date.now()}.mjs`);
         fs.writeFileSync(tmp, src, 'utf8');

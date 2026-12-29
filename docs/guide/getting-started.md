@@ -24,17 +24,17 @@ trail --version
 
 ```bash
 cd <你的项目>
-trail init
+trail init --dsh
 ```
 
 `trail init` 会写入 `.trail/`（运行时、模板、配置、任务与 journal 目录）和共享的 10 个 skill（`.agents/skills/trail-*`），再按所选宿主写入宿主界面里的技能目录、规则、项目级 hooks、扩展或插件。
 
 ### 交互式选择宿主
 
-在真实终端里运行、且没有用 `--host`、`--dsh` 或 `--zcode` 指定宿主时，`trail init` 会先弹出多选选择框，列出全部 12 个宿主：
+在真实终端里运行、且没有给任何宿主开关时，`trail init` 会先弹出多选选择框，列出全部 12 个宿主：
 
 - 上下方向键移动，空格勾选或取消，回车确认。
-- 首次安装默认勾选 `dsh` 与 `zcode`；重新初始化时已安装宿主会预选并保留，空格不会取消它（要移除宿主，先在项目目录运行 `trail uninstall` 卸载，再重新 `trail init`；卸载保留 `.trail/` 下的任务记录与配置）。
+- 首次安装全部不勾选、没有「默认」标记，必须用空格勾选至少一个宿主再回车；重新初始化时已安装宿主会预选并保留，空格不会取消它（要移除宿主，先在项目目录运行 `trail uninstall` 卸载，再重新 `trail init`；卸载保留 `.trail/` 下的任务记录与配置）。
 - 一个都不选时按回车会提示，留在选择框里等你改。
 - `Ctrl+C`（或 Esc）取消；取消和输入结束（EOF）都不写任何文件，取消的退出码是 130。
 
@@ -43,13 +43,12 @@ trail init
 脚本、CI 或已经想好宿主时，跳过选择框直接写参数：
 
 ```bash
-trail init --host claude --host codex
-trail init --host dsh,zcode,pi
-trail init --dsh                  # 旧别名：只装 dsh，不写 ZCode hooks
-trail init --zcode                # 旧别名：只装 zcode
+trail init --dsh
+trail init --codex
+trail init --dsh --codex
 ```
 
-`--host <id>` 可以重复，也可以用逗号分隔，支持别名（例如 `claude` → `claude-code`、`mcode` → `minimax`）。首次安装指定了宿主就只装这些；之后再用 `--host` 追加，只添加新文件，不删除已有 skill、规则或 hook。非交互环境（管道、CI、Agent 调用）不会等待选择框，没指定宿主时仍按默认 `dsh + zcode` 安装。`--dry-run`、`--check`、`--uninstall`、`--update`、`--help` 也不会进入选择框。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非同时用 `--host` / `--dsh` / `--zcode` 指定宿主）。
+宿主只能通过 12 个规范开关选择，可任意组合：`--dsh`、`--zcode`、`--claude-code`、`--codex`、`--opencode`、`--trae`、`--codebuddy`、`--qoder`、`--minimax`、`--pi`、`--omp`、`--kimi`。没有默认宿主：首次安装只装所选宿主的专属文件；之后再用 `--<宿主>` 追加，只添加新宿主，不删除已有 skill、规则或 hook。不接受 `--host <id>`、宿主别名开关（如 `--claude`、`--mcode`）、位置参数或 `trail --init`。非交互环境（管道、CI、Agent 调用）或 `--dry-run` 没有给宿主开关时不会等待选择框，而是报错并以退出码 2 结束（提示至少选择一个宿主并给出示例），不写任何文件。`--dry-run`、`--check`、`--help` 也不会进入选择框；`--check` 只读检查，不能与 `--uninstall` 同时用（互斥，退出 2、不写文件）；`--uninstall` / `--update` 不属于 `trail init`（卸载用 `trail uninstall`，刷新受管文件用 `trail update`；与 init 同用退出 2 且不写任何文件）。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非给了宿主开关）。`--zcode`（含 `--dsh --zcode`）仍自动合并目标已有的非 Trail ZCode hooks，只给 `--dsh` 而不给 `--zcode` 时跳过 ZCode hooks。
 
 `--no-hooks` 跳过全部自动 hook 安装，`--no-zcode-hooks` 只跳过 ZCode。`--target <目录>` 可以在别处指定仓库根。初始化完成后提交一次：
 
@@ -64,20 +63,20 @@ trail doctor
 
 12 个宿主得到的入口不同。安装器只写项目里的文件，不改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置，也不会替你点下信任开关。
 
-| 宿主（`--host` id） | 安装后得到 | 需要你在宿主里完成 |
+| 宿主（规范开关 / id） | 安装后得到 | 需要你在宿主里完成 |
 |---|---|---|
-| DSH（`dsh`） | 共享 `.agents/skills` 与根 `AGENTS.md`；无项目级 hook | 无。新开会话即可；自动续接由 Agent 按 `AGENTS.md` 按需取 |
-| Kimi Code（`kimi`） | 共享 `.agents/skills` 与根 `AGENTS.md`；无项目级 hook | 无。想要自动 hook 时在 Kimi 用户级配置自行设置，安装器不写 |
-| ZCode（`zcode`） | 共享 skill、`.zcode/commands/trail-*.md`、三个子 Agent 角色定义（`.zcode/agents/trail-*.md`）、`.zcode/config.json` 的 SessionStart 与 UserPromptSubmit hooks | 打开设置 → 钩子，信任本工作区 hooks；配置变化后需要重新信任 |
-| Claude Code（`claude-code`） | `.claude/skills/trail-*`、`.claude/rules/trail.md`、共享 skill、`.claude/settings.json` 的 SessionStart 与 UserPromptSubmit hooks | 在 Claude Code 里用 `/hooks` 或设置审阅并信任本工作区 hooks；未信任前不会自动执行 |
-| Codex（`codex`） | 共享 skill、根 `AGENTS.md`、`.codex/hooks.json` 的 SessionStart 与 UserPromptSubmit hooks | 在 Codex 中启用 hooks 功能，再信任本工作区 hooks；未启用时按 `AGENTS.md` 与 skill 手动续接 |
-| Trae（`trae`） | `.trae/skills/trail-*`、共享 skill、`.trae/hooks.json`（`version: 1`） | 在 Trae 中启用并信任本工作区 hooks；不同 Trae 版本可能只在新会话触发或需要版本支持 |
-| CodeBuddy（`codebuddy`） | `.codebuddy/skills/trail-*`、共享 skill、`.codebuddy/settings.json` | 在 CodeBuddy 中审阅并信任本工作区 hooks |
-| Qoder（`qoder`） | `.qoder/skills/trail-*`、共享 skill、`.qoder/settings.json` | 在 Qoder 中审阅并信任本工作区 hooks |
-| MiniMax Code（`minimax`，别名 `mcode`） | `.minimax/skills/trail-*`、共享 skill、`.minimax/hooks.json`（仅 SessionStart，handler 名 `trail-session-start`） | 在项目的 hook 设置中审阅并启用 `trail-session-start`；从项目根启动 `mcode` |
-| Pi（`pi`） | 共享 skill、根 `AGENTS.md`、扩展 `.pi/extensions/trail/index.ts`，并在 `.pi/settings.json` 注册 | 按 Pi 的扩展加载或信任提示确认该扩展 |
-| Oh My Pi（`omp`，别名 `oh-my-pi`） | `.omp/skills/trail-*`、共享 skill、扩展 `.omp/extensions/trail/index.ts`（自动发现） | 按 OMP 的扩展发现与确认提示确认扩展 |
-| OpenCode（`opencode`） | `.opencode/skills/trail-*`、共享 skill、V2 插件 `.opencode/plugins/trail/index.js`（并确保 `.opencode/package.json` 的 `"type"` 为 `module`） | OpenCode 自动加载 V2 插件；它只支持 V2 协议，不支持 V1 旧插件 |
+| DSH（`--dsh`） | 共享 `.agents/skills` 与根 `AGENTS.md`；无项目级 hook | 无。新开会话即可；自动续接由 Agent 按 `AGENTS.md` 按需取 |
+| Kimi Code（`--kimi`） | 共享 `.agents/skills` 与根 `AGENTS.md`；无项目级 hook | 无。想要自动 hook 时在 Kimi 用户级配置自行设置，安装器不写 |
+| ZCode（`--zcode`） | 共享 skill、`.zcode/commands/trail-*.md`、三个子 Agent 角色定义（`.zcode/agents/trail-*.md`）、`.zcode/config.json` 的 SessionStart 与 UserPromptSubmit hooks | 打开设置 → 钩子，信任本工作区 hooks；配置变化后需要重新信任 |
+| Claude Code（`--claude-code`） | `.claude/skills/trail-*`、`.claude/rules/trail.md`、共享 skill、`.claude/settings.json` 的 SessionStart 与 UserPromptSubmit hooks | 在 Claude Code 里用 `/hooks` 或设置审阅并信任本工作区 hooks；未信任前不会自动执行 |
+| Codex（`--codex`） | 共享 skill、根 `AGENTS.md`、`.codex/hooks.json` 的 SessionStart 与 UserPromptSubmit hooks | 在 Codex 中启用 hooks 功能，再信任本工作区 hooks；未启用时按 `AGENTS.md` 与 skill 手动续接 |
+| Trae（`--trae`） | `.trae/skills/trail-*`、共享 skill、`.trae/hooks.json`（`version: 1`） | 在 Trae 中启用并信任本工作区 hooks；不同 Trae 版本可能只在新会话触发或需要版本支持 |
+| CodeBuddy（`--codebuddy`） | `.codebuddy/skills/trail-*`、共享 skill、`.codebuddy/settings.json` | 在 CodeBuddy 中审阅并信任本工作区 hooks |
+| Qoder（`--qoder`） | `.qoder/skills/trail-*`、共享 skill、`.qoder/settings.json` | 在 Qoder 中审阅并信任本工作区 hooks |
+| MiniMax Code（`--minimax`） | `.minimax/skills/trail-*`、共享 skill、`.minimax/hooks.json`（仅 SessionStart，handler 名 `trail-session-start`） | 在项目的 hook 设置中审阅并启用 `trail-session-start`；从项目根启动 `mcode` |
+| Pi（`--pi`） | 共享 skill、根 `AGENTS.md`、扩展 `.pi/extensions/trail/index.ts`，并在 `.pi/settings.json` 注册 | 按 Pi 的扩展加载或信任提示确认该扩展 |
+| Oh My Pi（`--omp`） | `.omp/skills/trail-*`、共享 skill、扩展 `.omp/extensions/trail/index.ts`（自动发现） | 按 OMP 的扩展发现与确认提示确认扩展 |
+| OpenCode（`--opencode`） | `.opencode/skills/trail-*`、共享 skill、V2 插件 `.opencode/plugins/trail/index.js`（并确保 `.opencode/package.json` 的 `"type"` 为 `module`） | OpenCode 自动加载 V2 插件；它只支持 V2 协议，不支持 V1 旧插件 |
 
 几点边界：
 

@@ -85,7 +85,7 @@ function snapshotTree(root) {
 test('trail next 判定表：批准、阻塞、阶段、检查、证据与评审门', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let next = getNext(repo);
     expectAction(next, 'idle', { human: '否', consent: '否' });
     assert.match(next.reason, /没有活跃任务/);
@@ -293,7 +293,7 @@ test('trail next 判定表：批准、阻塞、阶段、检查、证据与评审
 test('trail next 与完整 resume 只读且同判定；无需评审的 Standard 过门后进入 finish', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
 
     // 空库：idle；next 与 resume 都不创建目录、记录或 hook 输出文件。
     const idleBefore = snapshotTree(repo);

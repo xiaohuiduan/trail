@@ -75,7 +75,7 @@ function hook(repo, event, env = {}) {
 test('AC-2 会话归属：旧流程可用、首次写自动认领、写命令隔离、claim --takeover', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     // 未识别会话：旧流程可直接 new / approve，且不写 owner 文件。
     let r = runTrail(repo, ['new', 'legacy-flow', '--title', '旧流程任务']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -186,7 +186,7 @@ test('AC-2 会话归属：旧流程可用、首次写自动认领、写命令隔
 test('AC-2 宿主会话变量：DSH / ZCode / Claude 兼容回落、优先级与 Hook 同键', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     // ZCODE_SESSION_ID 优先于 Claude 兼容变量；owner host=zcode。
     let r = runTrail(repo, ['new', 'zcode-task', '--title', 'ZCode 会话任务'], {
       env: { ZCODE_SESSION_ID: 'zcode-raw', CLAUDE_CODE_SESSION_ID: 'claude-cc', CLAUDE_SESSION_ID: 'claude-old' },
@@ -301,7 +301,7 @@ test('AC-4 其他 worktree 有任务不拦主根 new / Quick；提交只含当�
   const repo2 = makeRepo();
   const repo3 = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     // 主根无本地任务，worktree 有任务：主根 new 可执行。
     let r = runTrail(repo, ['new', 'wt-task', '--title', '工作树任务', '--worktree'], { env: SESSION_B });
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -340,7 +340,7 @@ test('AC-4 其他 worktree 有任务不拦主根 new / Quick；提交只含当�
     assert.deepEqual(exists(repo, '.trail/journal') ? snapshotTree(journalDir) : {}, journalBefore, '被拒 Quick 不写 journal');
 
     // ---- Quick 允许：别的 worktree 有活跃任务，但主根没有本地活跃任务。 ----
-    installRepo(repo2);
+    installRepo(repo2, { extra: ['--dsh', '--zcode'] });
     r = runTrail(repo2, ['new', 'wt-only', '--title', '仅工作树任务', '--worktree'], { env: SESSION_B });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const wtOnlyId = activeTaskId(path.join(repo2, '.trail', 'worktrees', 'wt-only'));
@@ -372,7 +372,7 @@ test('AC-4 其他 worktree 有任务不拦主根 new / Quick；提交只含当�
     assert.equal(git(repo2, ['status', '--porcelain', '--', 'src', '.trail/journal']).stdout.trim(), '', '当前工作区改动都已提交');
 
     // ---- 旧项目 .gitignore 未忽略 runtime/NOW，且已有暂存内容：提交仍排除它们并保留其他暂存。 ----
-    installRepo(repo3);
+    installRepo(repo3, { extra: ['--dsh', '--zcode'] });
     write(repo3, '.trail/.gitignore', '.backups/\n.tmp/\nworktrees/\n'); // 模拟用户改过的旧忽略文件
     write(repo3, '.trail/.runtime/owners/staged.json', '{"version":1,"session":"0000000000000000","host":"dsh","claimedAt":"2026-12-27T00:00:00+08:00"}\n');
     write(repo3, '.trail/NOW.md', 'stale local now\n');
@@ -403,7 +403,7 @@ test('AC-3/AC-7 中文与空格路径：Trail worktree 与宿主自建 worktree 
   const hostWt = path.join(path.dirname(repo), `宿主 工作树 ${process.pid}-${Date.now()}`);
   const emptyWt = path.join(path.dirname(repo), `empty-wt-${process.pid}-${Date.now()}`);
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'local-cn', '--title', '中文主根任务'], { env: SESSION_A });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const idA = activeTaskId(repo);

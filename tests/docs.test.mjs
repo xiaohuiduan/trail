@@ -402,7 +402,11 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   // AC-7：README 写清 12 个宿主、安装选择、每宿主 hook 方式/事件/信任步骤、会话表与未实测边界。
   for (const phrase of [
     '12 个宿主',
-    '`--host <id>`',
+    '`--dsh`',
+    '`--codex`',
+    '`--claude-code`',
+    '`--kimi`',
+    '没有默认宿主',
     '`--no-hooks`',
     '`--no-zcode-hooks`',
     'Claude Code',
@@ -478,15 +482,66 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(help, /宿主与自动 hook（12 个：/);
   assert.match(help, /TRAIL_SESSION_ID（显式）> DSH_SESSION_ID > ZCODE_SESSION_ID > CODEX_THREAD_ID > CLAUDE_CODE_SESSION_ID > CLAUDE_SESSION_ID/);
   assert.match(help, /--no-hooks 跳过全部自动 hook/);
+  // 新的宿主开关：共享帮助、两份安装帮助与两份文档都说明规范开关与无默认行为，不再推荐 --host。
+  assert.match(help, /trail init --<宿主> 用规范开关选择一个或多个宿主/);
+  assert.match(help, /没有默认宿主/);
+  assert.match(help, /--dsh \/ --zcode \/ --claude-code \/ --codex \/ --opencode \/ --trae \/ --codebuddy \/ --qoder \/ --minimax \/ --pi \/ --omp \/ --kimi/);
+  assert.match(help, /不接受 --host <id>、宿主别名开关或位置参数/);
+  assert.doesNotMatch(help, /--host <id> 可重复/, '共享帮助不应再推荐 --host');
+  assert.doesNotMatch(help, /首次安装未指定 = dsh \+ zcode/, '共享帮助不应再宣称默认 dsh + zcode');
   const installHelp = runNode([path.join(KIT, 'install.mjs'), '--help']).stdout;
-  assert.match(installHelp, /--host <id>/);
+  assert.match(installHelp, /trail init --dsh\b/);
+  assert.match(installHelp, /trail init --codex\b/);
+  assert.match(installHelp, /trail init --dsh --codex/);
+  assert.match(installHelp, /宿主开关（12 个规范 id，可任意组合）/);
+  assert.match(installHelp, /--dsh \/ --zcode \/ --claude-code \/ --codex \/ --opencode \/ --trae \/ --codebuddy \/ --qoder \/ --minimax \/ --pi \/ --omp \/ --kimi/);
+  assert.match(installHelp, /没有默认宿主|宿主开关；可重复\/组合/);
+  assert.match(installHelp, /首次全部不勾选/);
+  assert.match(installHelp, /退出码 2/);
+  assert.match(installHelp, /不接受 --host <id>、宿主别名开关或位置参数/);
+  assert.doesNotMatch(installHelp, /默认 dsh \+ zcode|默认勾选 dsh|--host <id>\[,<id>\.\.\.\]|支持别名）：/);
   assert.match(installHelp, /--no-hooks/);
-  assert.match(installHelp, /dsh \/ zcode \/ claude-code \/ codex \/ opencode \/ trae \/ codebuddy \/ qoder \/ minimax \/ pi \/ omp \/ kimi/);
+  assert.match(installHelp, /--dsh \/ --zcode \/ --claude-code \/ --codex \/ --opencode \/ --trae \/ --codebuddy \/ --qoder \/ --minimax \/ --pi \/ --omp \/ --kimi/);
   assert.match(installHelp, /DSH 与 Kimi Code 无项目级 hook/);
   assert.doesNotMatch(installHelp, /两宿主共享/);
   const binHelp = runNode([path.join(KIT, 'bin', 'trail.mjs'), '--help']).stdout;
-  assert.match(binHelp, /--host <id>/);
+  assert.match(binHelp, /trail init --<宿主>/);
+  assert.match(binHelp, /trail init --dsh\b/);
+  assert.match(binHelp, /trail init --codex\b/);
+  assert.match(binHelp, /--dsh --zcode --claude-code --codex --opencode --trae/);
+  assert.match(binHelp, /--codebuddy --qoder --minimax --pi --omp --kimi/);
+  assert.match(binHelp, /没有默认宿主/);
+  assert.match(binHelp, /首次全部不勾选/);
+  assert.match(binHelp, /退出码 2/);
+  assert.match(binHelp, /不接受 --host <id>、宿主别名开关/);
+  assert.doesNotMatch(binHelp, /默认 dsh \+ zcode|默认勾选 dsh|(?:用|或) --host|--host <id> 选择宿主/);
   assert.match(binHelp, /--no-hooks/);
+  // 评审返工：--check 与 --uninstall 互斥，--uninstall / --update 不属于 init；规范 --zcode / --dsh 保留既有 hooks 语义。
+  assert.match(help, /--uninstall \/ --update 不属于 trail init/);
+  assert.match(help, /仍自动合并目标已有的非 Trail ZCode hooks/);
+  assert.match(help, /只给 --dsh 而不给 --zcode 时跳过 ZCode hooks/);
+  assert.match(installHelp, /不能与 --uninstall 同时用/);
+  assert.match(installHelp, /--uninstall \/ --update 不在 --init 下使用/);
+  assert.match(installHelp, /规范 --zcode（含 --dsh --zcode）会自动合并/);
+  assert.match(installHelp, /只给 --dsh 而不给 --zcode 时也会跳过/);
+  assert.match(binHelp, /--uninstall \/ --update 不属于 trail init/);
+  assert.match(binHelp, /仍自动合并目标已有的非 Trail ZCode hooks/);
+  assert.match(binHelp, /只给 --dsh/);
+  const gettingStarted = read('docs', 'guide', 'getting-started.md');
+  for (const [label, doc] of [
+    ['README', readme],
+    ['getting-started', gettingStarted],
+  ]) {
+    assert.match(doc, /没有默认宿主|首次安装全部不勾选/, `${label} 应说明没有默认宿主`);
+    assert.match(doc, /退出码 2/, `${label} 应说明非交互无宿主开关时退出 2`);
+    assert.match(doc, /--dsh --codex/, `${label} 应给出组合开关示例`);
+    assert.doesNotMatch(doc, /默认 dsh \+ zcode|默认勾选 `dsh`|仍默认 `dsh`|仍按默认|\|--host/, `${label} 不应再宣称默认 dsh + zcode 或推荐 --host 作为 init 参数`);
+    assert.doesNotMatch(doc, /trail init --host/, `${label} 不应再给出 --host 安装示例`);
+    assert.doesNotMatch(doc, /trail --init(?![`\w])/, `${label} 不应再推荐 --init 入口别名`);
+    assert.match(doc, /仍自动合并目标已有的非 Trail ZCode hooks/, `${label} 应说明规范 --zcode 自动合并的既有语义`);
+    assert.match(doc, /不属于 `trail init`/, `${label} 应说明 --uninstall / --update 不属于 init`);
+    assert.match(doc, /`--check` 只读检查，不能与 `--uninstall` 同时用/, `${label} 应说明 --check 与 --uninstall 互斥`);
+  }
   assert.match(help, /不自动批准 brief、不自动新建任务、不自动提交/);
   assert.match(help, /收尾提交前须用户当轮明确同意/);
   assert.match(help, /builder 报告完成而 next 仍是 trail-build 时，主 agent 核对 progress\/磁盘成果齐全后才补 checkpoint --stage check 并重判/);

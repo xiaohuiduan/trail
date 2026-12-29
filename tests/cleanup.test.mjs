@@ -39,7 +39,7 @@ test('AC-6 cleanup：dry-run 只列出；真实清理删 worktree 目录、分�
   const repo = makeRepo();
   let activeOther = null;
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const good = newWorktreeTask(repo, 'good', { merge: true });
     // 主根已合并归档与 journal。
     const archivedMain = findTaskDir(repo, good.id);
@@ -109,7 +109,7 @@ test('AC-6 cleanup 安全跳过：活跃/未归档、dirty、未合并/合并到
   const repo = makeRepo();
   const hostWt = path.join(path.dirname(repo), `host-cleanup-wt-${process.pid}-${Date.now()}`);
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const active = newWorktreeTask(repo, 'active', { close: false });
     const dirty = newWorktreeTask(repo, 'dirty', { merge: true });
     write(dirty.wt, 'untracked.txt', 'dirty\n');

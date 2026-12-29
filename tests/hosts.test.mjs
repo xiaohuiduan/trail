@@ -13,6 +13,7 @@ import {
   append,
   git,
   KIT,
+  hostFlags,
 } from './helpers.mjs';
 import {
   HOSTS,
@@ -158,8 +159,8 @@ test('AC-1 宿主注册表：12 个宿主、别名归一、集合解析与非法
   assert.equal(isSafeRelativePosixPath('a//b'), false);
   assert.equal(isSafeRelativePosixPath(''), false);
 
-  // 已安装宿主集合：追加式；无清单默认 dsh+zcode；旧清单无 hosts 按 dsh+zcode 兼容。
-  assert.deepEqual(resolveInstalledHosts(null, []), ['dsh', 'zcode']);
+  // 已安装宿主集合：追加式；首次无清单且未指定 → 空（没有默认宿主）；旧清单无 hosts 按 dsh+zcode 兼容。
+  assert.deepEqual(resolveInstalledHosts(null, []), []);
   assert.deepEqual(resolveInstalledHosts(null, ['claude', 'codex']), ['claude-code', 'codex']);
   assert.deepEqual(resolveInstalledHosts(undefined, []), ['dsh', 'zcode']);
   assert.deepEqual(resolveInstalledHosts(undefined, ['claude']), ['dsh', 'zcode', 'claude-code']);
@@ -191,7 +192,7 @@ test('评审返工 Major 1：JSON 事件宿主原有空 hooks:{} 首装与 claud
       const repo = makeRepo();
       try {
         write(repo, c.rel, `${JSON.stringify(original, null, 2)}\n`);
-        const r = runInstall(repo, ['--host', c.id]);
+        const r = runInstall(repo, hostFlags(c.id));
         assert.equal(r.status, 0, `${c.id}/${label}: ${r.stdout}\n${r.stderr}`);
         assert.equal(trailHandlers(readJson(repo, c.rel), c.id).length, Object.keys(c.events).length);
         const m = readJson(repo, '.trail/.install-manifest.json');
@@ -213,12 +214,12 @@ test('评审返工 Major 1：JSON 事件宿主原有空 hooks:{} 首装与 claud
     try {
       const original = { hooks: {} };
       write(repo, c.rel, `${JSON.stringify(original, null, 2)}\n`);
-      const first = runInstall(repo, ['--host', 'claude']);
+      const first = runInstall(repo, hostFlags('claude'));
       assert.equal(first.status, 0, `${c.id} claude-first: ${first.stdout}\n${first.stderr}`);
       if (c.id !== 'claude-code') {
         const m1 = readJson(repo, '.trail/.install-manifest.json');
         assert.equal(m1.hookHadHooksKey[c.rel], undefined, '尚未追加的宿主不应提前记录空 hooks 基线');
-        const second = runInstall(repo, ['--host', c.id]);
+        const second = runInstall(repo, hostFlags(c.id));
         assert.equal(second.status, 0, `${c.id} 追加失败：${second.stdout}\n${second.stderr}`);
         const m2 = readJson(repo, '.trail/.install-manifest.json');
         assert.deepEqual(m2.hosts, ['claude-code', c.id]);
@@ -243,11 +244,11 @@ test('评审返工 Major 2：Pi 空 extensions 基线在追加/no-hooks-first/�
     const repo = makeRepo();
     try {
       write(repo, '.pi/settings.json', `${JSON.stringify(original, null, 2)}\n`);
-      const r1 = runInstall(repo, ['--host', 'claude']);
+      const r1 = runInstall(repo, hostFlags('claude'));
       assert.equal(r1.status, 0, r1.stdout + r1.stderr);
       let m = readJson(repo, '.trail/.install-manifest.json');
       assert.equal(m.piExtensionsExisted, null, '未选 Pi 时不应锁定 piExtensionsExisted');
-      const r2 = runInstall(repo, ['--host', 'pi']);
+      const r2 = runInstall(repo, hostFlags('pi'));
       assert.equal(r2.status, 0, r2.stdout + r2.stderr);
       m = readJson(repo, '.trail/.install-manifest.json');
       assert.deepEqual(m.hosts, ['claude-code', 'pi']);
@@ -270,13 +271,13 @@ test('评审返工 Major 2：Pi 空 extensions 基线在追加/no-hooks-first/�
     const repo = makeRepo();
     try {
       write(repo, '.pi/settings.json', `${JSON.stringify(original, null, 2)}\n`);
-      const r1 = runInstall(repo, ['--host', 'pi', '--no-hooks']);
+      const r1 = runInstall(repo, hostFlags('pi', '--no-hooks'));
       assert.equal(r1.status, 0, r1.stdout + r1.stderr);
       let m = readJson(repo, '.trail/.install-manifest.json');
       assert.equal(m.piExtensionsExisted, null, '--no-hooks 不应锁定 piExtensionsExisted');
       assert.equal(exists(repo, '.pi/extensions/trail/index.ts'), false);
       assert.deepEqual(readJson(repo, '.pi/settings.json'), original);
-      const r2 = runInstall(repo, ['--host', 'pi']);
+      const r2 = runInstall(repo, hostFlags('pi'));
       assert.equal(r2.status, 0, r2.stdout + r2.stderr);
       m = readJson(repo, '.trail/.install-manifest.json');
       assert.equal(m.piExtensionsExisted, true);
@@ -295,7 +296,7 @@ test('评审返工 Major 2：Pi 空 extensions 基线在追加/no-hooks-first/�
     const repo = makeRepo();
     try {
       write(repo, '.pi/settings.json', bad);
-      const r1 = runInstall(repo, ['--host', 'pi']);
+      const r1 = runInstall(repo, hostFlags('pi'));
       assert.equal(r1.status, 0, r1.stdout + r1.stderr);
       assert.match(r1.stdout, /跳过 Pi hook/);
       let m = readJson(repo, '.trail/.install-manifest.json');
@@ -303,7 +304,7 @@ test('评审返工 Major 2：Pi 空 extensions 基线在追加/no-hooks-first/�
       assert.equal(exists(repo, '.pi/extensions/trail/index.ts'), false);
       assert.equal(read(repo, '.pi/settings.json'), bad);
       write(repo, '.pi/settings.json', `${JSON.stringify(original, null, 2)}\n`);
-      const r2 = runInstall(repo, ['--host', 'pi']);
+      const r2 = runInstall(repo, hostFlags('pi'));
       assert.equal(r2.status, 0, r2.stdout + r2.stderr);
       m = readJson(repo, '.trail/.install-manifest.json');
       assert.equal(m.piExtensionsExisted, true, '修复后重装应记录真实 extensions 基线');
@@ -327,7 +328,7 @@ test('评审返工 Minor：Pi 同名扩展文件冲突时跳过设置注册/hook
   try {
     const userExt = '// my custom pi trail extension\n';
     write(repo, '.pi/extensions/trail/index.ts', userExt);
-    const r = runInstall(repo, ['--host', 'pi'], { allowFail: true });
+    const r = runInstall(repo, hostFlags('pi'), { allowFail: true });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stdout, /冲突 1/);
     assert.match(r.stdout, /Pi hooks：conflict/);
@@ -342,7 +343,7 @@ test('评审返工 Minor：Pi 同名扩展文件冲突时跳过设置注册/hook
     // 用户移除冲突文件后再正常安装：扩展、设置注册、基线与输出恢复；卸载还原空 extensions。
     fs.unlinkSync(path.join(repo, ...'.pi/extensions/trail/index.ts'.split('/')));
     write(repo, '.pi/settings.json', `${JSON.stringify({ extensions: [] }, null, 2)}\n`);
-    const r2 = runInstall(repo, ['--host', 'pi']);
+    const r2 = runInstall(repo, hostFlags('pi'));
     assert.equal(r2.status, 0, r2.stdout + r2.stderr);
     assert.match(r2.stdout, /Pi hooks：(created|merged)/);
     assert.equal(read(repo, '.pi/extensions/trail/index.ts'), read(KIT, '.trail/hook-templates/pi/index.ts'));
@@ -375,7 +376,7 @@ test('AC-5 返工：Trae 缺失 version、OpenCode 空 type、ZCode 旧空 hooks
     const repo = makeRepo();
     try {
       write(repo, '.trae/hooks.json', `${JSON.stringify(original, null, 2)}\n`);
-      const r = runInstall(repo, ['--host', 'trae']);
+      const r = runInstall(repo, hostFlags('trae'));
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const installed = readJson(repo, '.trae/hooks.json');
       assert.equal(installed.version, 1);
@@ -401,7 +402,7 @@ test('AC-5 返工：Trae 缺失 version、OpenCode 空 type、ZCode 旧空 hooks
     const repo = makeRepo();
     try {
       write(repo, '.opencode/package.json', `${JSON.stringify(original, null, 2)}\n`);
-      const r = runInstall(repo, ['--host', 'opencode']);
+      const r = runInstall(repo, hostFlags('opencode'));
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const installed = readJson(repo, '.opencode/package.json');
       assert.equal(installed.type, 'module');
@@ -425,15 +426,15 @@ test('AC-5 返工：Trae 缺失 version、OpenCode 空 type、ZCode 旧空 hooks
     {
       label: '只有空 hooks 形状',
       original: { hooks: { enabled: true, events: {} } },
-      args: ['--host', 'zcode'],
+      args: hostFlags('zcode'),
     },
-    { label: '无 hooks 键', original: { customKey: 'keep', mark: 1 }, args: ['--host', 'zcode'] },
-    { label: 'hooks 无 events', original: { hooks: { enabled: true }, custom: 2 }, args: ['--host', 'zcode'] },
-    { label: '空对象', original: {}, args: ['--host', 'zcode'] },
+    { label: '无 hooks 键', original: { customKey: 'keep', mark: 1 }, args: hostFlags('zcode') },
+    { label: 'hooks 无 events', original: { hooks: { enabled: true }, custom: 2 }, args: hostFlags('zcode') },
+    { label: '空对象', original: {}, args: hostFlags('zcode') },
     {
       label: '用户空事件数组',
       original: { hooks: { enabled: true, events: { UserPromptSubmit: [] } } },
-      args: ['--host', 'zcode'],
+      args: hostFlags('zcode'),
     },
     {
       label: 'disabled 用户 hooks',
@@ -443,7 +444,7 @@ test('AC-5 返工：Trae 缺失 version、OpenCode 空 type、ZCode 旧空 hooks
           events: { Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }] },
         },
       },
-      args: ['--host', 'zcode', '--with-zcode-hooks'],
+      args: hostFlags('zcode', '--with-zcode-hooks'),
     },
   ];
   for (const c of zcodeCases) {
@@ -474,7 +475,7 @@ test('AC-5 返工：Trae 缺失 version、OpenCode 空 type、ZCode 旧空 hooks
   {
     const repo = makeRepo();
     try {
-      assert.equal(runInstall(repo, ['--host', 'zcode']).status, 0);
+      assert.equal(runInstall(repo, hostFlags('zcode')).status, 0);
       assert.ok(exists(repo, '.zcode/config.json'));
       const m = readJson(repo, '.trail/.install-manifest.json');
       assert.ok(m.zcodeHooksBaseline && typeof m.zcodeHooksBaseline === 'object');
@@ -487,11 +488,11 @@ test('AC-5 返工：Trae 缺失 version、OpenCode 空 type、ZCode 旧空 hooks
   }
 });
 
-test('AC-1 逐一遍历 12 个宿主：安装共享技能、宿主技能目录、Claude 规则并拒绝未知宿主', () => {
+test('AC-1 逐一遍历 12 个规范宿主开关：只装所选宿主并拒绝未知开关 / --host / 别名', () => {
   for (const host of HOSTS) {
     const repo = makeRepo();
     try {
-      const r = runInstall(repo, ['--host', host.id], { allowFail: true });
+      const r = runInstall(repo, hostFlags(host.id), { allowFail: true });
       assert.equal(r.status, 0, `${host.id} 安装失败：${r.stdout}\n${r.stderr}`);
       assert.ok(exists(repo, '.agents/skills/trail-think/SKILL.md'), `${host.id} 缺共享技能`);
       assert.ok(exists(repo, '.agents/skills/trail-check/references/reviewer.md'), `${host.id} 缺共享技能 references`);
@@ -523,24 +524,40 @@ test('AC-1 逐一遍历 12 个宿主：安装共享技能、宿主技能目录�
     }
   }
 
-  const repo = makeRepo();
-  try {
-    const r = runInstall(repo, ['--host', 'not-a-host'], { allowFail: true });
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /未知宿主：not-a-host/);
-    for (const id of listHostIds()) assert.ok(r.stderr.includes(id), `未知宿主报错缺可用 id：${id}`);
-    assert.equal(exists(repo, '.trail/trail.mjs'), false);
-  } finally {
-    cleanup(repo);
+  for (const badArgs of [
+    ['--not-a-host'],
+    ['--host', 'codex'],
+    ['--host', 'not-a-host'],
+    ['--claude'],
+    ['--mcode'],
+    ['--deepseek-harness'],
+    ['dsh'],
+    ['--codex', 'extra'],
+  ]) {
+    const repo = makeRepo();
+    try {
+      const r = runInstall(repo, badArgs, { cwd: repo, allowFail: true });
+      assert.equal(r.status, 2, `${badArgs.join(' ')} 应退出 2：${r.stdout}\n${r.stderr}`);
+      assert.match(
+        r.stderr,
+        badArgs.length === 1 && !badArgs[0].startsWith('-') ? /多余参数/ : /未知参数|多余参数/,
+        `${badArgs.join(' ')} 应被拒绝`,
+      );
+      for (const id of listHostIds()) assert.ok(r.stderr.includes(`--${id}`), `拒绝报错缺可用开关 --${id}`);
+      assert.equal(exists(repo, '.trail'), false, `${badArgs.join(' ')} 不应写任何文件`);
+      assert.equal(exists(repo, '.codex'), false);
+    } finally {
+      cleanup(repo);
+    }
   }
 });
 
-test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清单兼容与完整卸载', () => {
-  // 默认无参数仍是 DSH + ZCode（含 ZCode 命令/子代理与 hooks）。
+test('AC-2 多宿主安装：claude+codex、幂等、追加、规范开关、旧清单兼容与完整卸载', () => {
+  // 显式 --dsh --zcode 安装 DSH + ZCode（含 ZCode 命令/子代理与 hooks）。
   {
     const repo = makeRepo();
     try {
-      const r = runInstall(repo);
+      const r = runInstall(repo, ['--dsh', '--zcode']);
       assert.equal(r.status, 0, r.stderr);
       const m = readJson(repo, '.trail/.install-manifest.json');
       assert.deepEqual(m.hosts, ['dsh', 'zcode']);
@@ -557,7 +574,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
 
   const repo = makeRepo();
   try {
-    let r = runInstall(repo, ['--host', 'claude', '--host', 'codex']);
+    let r = runInstall(repo, hostFlags('claude,codex'));
     assert.equal(r.status, 0, r.stdout + r.stderr);
     for (const rel of [
       '.agents/skills/trail-think/SKILL.md',
@@ -582,7 +599,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
     git(repo, ['commit', '-m', 'chore: install trail']);
     const claudeBefore = read(repo, '.claude/settings.json');
     const codexBefore = read(repo, '.codex/hooks.json');
-    r = runInstall(repo, ['--host', 'claude', '--host', 'codex']);
+    r = runInstall(repo, hostFlags('claude,codex'));
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /复制 0 · 升级 0 · 覆盖 0/);
     assert.equal(read(repo, '.claude/settings.json'), claudeBefore);
@@ -594,7 +611,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
     assert.match(r.stdout, /宿主：claude-code、codex/);
 
     // 追加宿主不删除已有资产/设置；只选 Claude 时不写 .zcode；只选 ZCode 时不写 .claude。
-    r = runInstall(repo, ['--host', 'trae']);
+    r = runInstall(repo, hostFlags('trae'));
     assert.equal(r.status, 0, r.stdout + r.stderr);
     m = readJson(repo, '.trail/.install-manifest.json');
     assert.deepEqual(m.hosts, ['claude-code', 'codex', 'trae']);
@@ -604,7 +621,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
     assert.ok(exists(repo, '.trae/skills/trail-think/SKILL.md'));
     assert.equal(exists(repo, '.zcode'), false);
 
-    r = runInstall(repo, ['--host', 'zcode']);
+    r = runInstall(repo, hostFlags('zcode'));
     assert.equal(r.status, 0, r.stdout + r.stderr);
     m = readJson(repo, '.trail/.install-manifest.json');
     assert.deepEqual(m.hosts, ['claude-code', 'codex', 'trae', 'zcode']);
@@ -616,7 +633,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
     cleanup(repo);
   }
 
-  // 旧标志兼容：--dsh / --zcode / 位置参数；纯 DSH 不再顺带写 .zcode 文件；两个一起给也是并集合集。
+  // 规范开关：--dsh / --zcode / --dsh --zcode；纯 DSH 不顺带写 .zcode 文件；两个一起给也是并集合集。
   for (const [args, expectedHosts, zcodeExists] of [
     [['--dsh'], ['dsh'], false],
     [['--zcode'], ['zcode'], true],
@@ -629,7 +646,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
       const m = readJson(r, '.trail/.install-manifest.json');
       assert.deepEqual(m.hosts, expectedHosts, `${args.join(' ')} hosts 不符`);
       assert.equal(exists(r, '.zcode'), zcodeExists, `${args.join(' ')} .zcode 存在性不符`);
-      if (args.includes('--zcode') || args.includes('zcode')) {
+      if (args.includes('--zcode')) {
         assert.match(JSON.stringify(readJson(r, '.zcode/config.json')), /zcode-hook\.mjs/);
         assert.equal(exists(r, '.claude'), false);
       } else {
@@ -645,7 +662,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
   {
     const r = makeRepo();
     try {
-      assert.equal(runInstall(r, ['--host', 'claude']).status, 0);
+      assert.equal(runInstall(r, hostFlags('claude')).status, 0);
       const d = runTrail(r, ['doctor'], { allowFail: true });
       assert.equal(d.status, 0, d.stdout + d.stderr);
       assert.match(d.stdout, /已安装宿主 — Claude Code（1 个/);
@@ -664,7 +681,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
   {
     const r = makeRepo();
     try {
-      assert.equal(runInstall(r, ['--host', 'claude', '--host', 'codex']).status, 0);
+      assert.equal(runInstall(r, hostFlags('claude,codex')).status, 0);
       const dryU = runInstall(r, ['--uninstall', '--dry-run']);
       assert.equal(dryU.status, 0, dryU.stdout + dryU.stderr);
       assert.match(dryU.stdout, /uninstall.*dry-run/i);
@@ -702,7 +719,7 @@ test('AC-2 多宿主安装：claude+codex、幂等、追加、旧标志、旧清
   {
     const r = makeRepo();
     try {
-      assert.equal(runInstall(r).status, 0);
+      assert.equal(runInstall(r, ['--dsh', '--zcode']).status, 0);
       const mf = '.trail/.install-manifest.json';
       const m = readJson(r, mf);
       delete m.hosts;
@@ -748,7 +765,7 @@ test('AC-2/AC-3 未选宿主、--no-hooks 与 --no-zcode-hooks：只装所选宿
     const r = makeRepo();
     try {
       const nine = ['claude', 'codex', 'opencode', 'trae', 'codebuddy', 'qoder', 'minimax', 'pi', 'omp'];
-      const res = runInstall(r, ['--host', nine.join(',')]);
+      const res = runInstall(r, hostFlags(nine.join(',')));
       assert.equal(res.status, 0, res.stdout + res.stderr);
       const m = readJson(r, '.trail/.install-manifest.json');
       assert.deepEqual(m.hosts, [
@@ -818,7 +835,7 @@ test('AC-2/AC-3 未选宿主、--no-hooks 与 --no-zcode-hooks：只装所选宿
   {
     const r = makeRepo();
     try {
-      const res = runInstall(r, ['--host', 'claude', '--host', 'pi', '--host', 'opencode', '--no-hooks']);
+      const res = runInstall(r, hostFlags('claude,pi,opencode', '--no-hooks'));
       assert.equal(res.status, 0, res.stdout + res.stderr);
       for (const rel of ['.claude/settings.json', '.pi/settings.json', '.pi/extensions/trail/index.ts', '.opencode/package.json', '.opencode/plugins/trail/index.js']) {
         assert.equal(exists(r, rel), false, `--no-hooks 不应生成 ${rel}`);
@@ -828,7 +845,7 @@ test('AC-2/AC-3 未选宿主、--no-hooks 与 --no-zcode-hooks：只装所选宿
       assert.ok(exists(r, '.opencode/skills/trail-think/SKILL.md'));
       assert.ok(exists(r, '.agents/skills/trail-think/SKILL.md'));
       const m = readJson(r, '.trail/.install-manifest.json');
-      assert.deepEqual(m.hosts, ['claude-code', 'pi', 'opencode']);
+      assert.deepEqual(m.hosts, ['claude-code', 'opencode', 'pi']);
       assert.deepEqual(m.hookHosts, []);
       assert.deepEqual(m.hookFiles, []);
       assert.match(res.stdout, /Claude Code hooks：disabled/);
@@ -848,16 +865,16 @@ test('AC-2/AC-3 未选宿主、--no-hooks 与 --no-zcode-hooks：只装所选宿
   {
     const r = makeRepo();
     try {
-      assert.equal(runInstall(r, ['--host', 'pi', '--host', 'claude']).status, 0);
+      assert.equal(runInstall(r, hostFlags('pi,claude')).status, 0);
       const piSettings = read(r, '.pi/settings.json');
       const claudeSettings = read(r, '.claude/settings.json');
-      const res = runInstall(r, ['--host', 'pi', '--host', 'claude', '--no-hooks']);
+      const res = runInstall(r, hostFlags('pi,claude', '--no-hooks'));
       assert.equal(res.status, 0, res.stdout + res.stderr);
       assert.equal(read(r, '.pi/settings.json'), piSettings);
       assert.equal(read(r, '.claude/settings.json'), claudeSettings);
       assert.ok(exists(r, '.pi/extensions/trail/index.ts'));
       const m = readJson(r, '.trail/.install-manifest.json');
-      assert.deepEqual(m.hookHosts, ['pi', 'claude-code']);
+      assert.deepEqual(m.hookHosts, ['claude-code', 'pi']);
       assert.deepEqual(m.hookFiles, ['.pi/extensions/trail/index.ts']);
       const chk = runInstall(r, ['--check'], { allowFail: true });
       assert.equal(chk.status, 0, chk.stdout + chk.stderr);
@@ -875,7 +892,7 @@ test('AC-2/AC-3 未选宿主、--no-hooks 与 --no-zcode-hooks：只装所选宿
   {
     const r = makeRepo();
     try {
-      const res = runInstall(r, ['--host', 'claude', '--host', 'zcode', '--no-zcode-hooks']);
+      const res = runInstall(r, hostFlags('claude,zcode', '--no-zcode-hooks'));
       assert.equal(res.status, 0, res.stdout + res.stderr);
       assert.equal(exists(r, '.claude/settings.json'), true);
       assert.equal(trailHandlers(readJson(r, '.claude/settings.json'), 'claude-code').length, 2);
@@ -890,7 +907,7 @@ test('AC-2/AC-3 未选宿主、--no-hooks 与 --no-zcode-hooks：只装所选宿
     }
     const r2 = makeRepo();
     try {
-      const res = runInstall(r2, ['--host', 'claude', '--host', 'zcode', '--no-hooks']);
+      const res = runInstall(r2, hostFlags('claude,zcode', '--no-hooks'));
       assert.equal(res.status, 0, res.stdout + res.stderr);
       assert.equal(exists(r2, '.claude/settings.json'), false);
       assert.equal(exists(r2, '.zcode/config.json'), false);
@@ -912,7 +929,7 @@ test('AC-2/AC-3 未选宿主、--no-hooks 与 --no-zcode-hooks：只装所选宿
   ]) {
     const r = makeRepo();
     try {
-      const res = runInstall(r, ['--host', hostId]);
+      const res = runInstall(r, hostFlags(hostId));
       assert.equal(res.status, 0, res.stdout + res.stderr);
       for (const rel of [
         '.zcode',
@@ -964,7 +981,7 @@ test('AC-5 JSON 事件型宿主：保留用户配置、去重、卸载精确还�
       };
       write(repo, c.rel, `${JSON.stringify(original, null, 2)}\n`);
       const beforeText = read(repo, c.rel);
-      const r = runInstall(repo, ['--host', c.id]);
+      const r = runInstall(repo, hostFlags(c.id));
       assert.equal(r.status, 0, `${c.id} 安装失败：${r.stdout}\n${r.stderr}`);
       const cfg = readJson(repo, c.rel);
       assert.equal(cfg.customKey, 'keep-me', `${c.id} 用户键丢失`);
@@ -998,7 +1015,7 @@ test('AC-5 JSON 事件型宿主：保留用户配置、去重、卸载精确还�
 
       // 重装：不重复注册、文件字节不变。
       const afterFirst = read(repo, c.rel);
-      const r2 = runInstall(repo, ['--host', c.id]);
+      const r2 = runInstall(repo, hostFlags(c.id));
       assert.equal(r2.status, 0, r2.stdout + r2.stderr);
       assert.equal(read(repo, c.rel), afterFirst, `${c.id} 重装不应再改配置`);
       assert.equal(trailHandlers(readJson(repo, c.rel), c.id).length, Object.keys(c.events).length);
@@ -1067,7 +1084,7 @@ test('AC-5 JSON 事件型宿主：保留用户配置、去重、卸载精确还�
     const repo = makeRepo();
     try {
       write(repo, c.rel, c.content);
-      const r = runInstall(repo, ['--host', c.id]);
+      const r = runInstall(repo, hostFlags(c.id));
       assert.equal(r.status, 0, `${c.id} 配置损坏时基础安装应成功：${r.stdout}\n${r.stderr}`);
       assert.match(r.stdout, c.pattern, `${c.id} 应提示非法/结构不符`);
       assert.match(r.stdout, /跳过/);
@@ -1100,14 +1117,14 @@ test('AC-3/AC-5 Pi/OMP/OpenCode：设置合并与还原、扩展注册跳过、�
         extensions: ['./extensions/other/index.ts'],
       };
       write(repo, '.pi/settings.json', `${JSON.stringify(original, null, 2)}\n`);
-      const r = runInstall(repo, ['--host', 'pi']);
+      const r = runInstall(repo, hostFlags('pi'));
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const expected = { ...original, extensions: [...original.extensions, PI_EXTENSION_ENTRY] };
       assert.deepEqual(readJson(repo, '.pi/settings.json'), expected);
       const ext = '.pi/extensions/trail/index.ts';
       assert.equal(read(repo, ext), read(KIT, '.trail/hook-templates/pi/index.ts'));
       assert.equal(readJson(repo, '.trail/.install-manifest.json').piExtensionsExisted, true);
-      assert.equal(runInstall(repo, ['--host', 'pi']).status, 0);
+      assert.equal(runInstall(repo, hostFlags('pi')).status, 0);
       assert.deepEqual(readJson(repo, '.pi/settings.json'), expected);
       assert.equal(runInstall(repo, ['--check']).status, 0);
       const u = runInstall(repo, ['--uninstall']);
@@ -1126,7 +1143,7 @@ test('AC-3/AC-5 Pi/OMP/OpenCode：设置合并与还原、扩展注册跳过、�
     try {
       const original = { extensions: [], prompts: ['./prompts'] };
       write(repo, '.pi/settings.json', `${JSON.stringify(original, null, 2)}\n`);
-      assert.equal(runInstall(repo, ['--host', 'pi']).status, 0);
+      assert.equal(runInstall(repo, hostFlags('pi')).status, 0);
       assert.deepEqual(readJson(repo, '.pi/settings.json'), { ...original, extensions: [PI_EXTENSION_ENTRY] });
       assert.equal(runInstall(repo, ['--uninstall']).status, 0);
       assert.ok(exists(repo, '.pi/settings.json'));
@@ -1142,12 +1159,12 @@ test('AC-3/AC-5 Pi/OMP/OpenCode：设置合并与还原、扩展注册跳过、�
     try {
       write(repo, '.omp/extensions/trail/index.ts', '// user custom trail extension\n');
       write(repo, '.omp/extensions/other/keep.ts', 'export default 1;\n');
-      let r = runInstall(repo, ['--host', 'omp'], { allowFail: true });
+      let r = runInstall(repo, hostFlags('omp'), { allowFail: true });
       assert.equal(r.status, 1, '同名受管文件冲突应非 0');
       assert.match(r.stdout, /冲突 1/);
       assert.equal(read(repo, '.omp/extensions/trail/index.ts'), '// user custom trail extension\n');
       assert.equal(exists(repo, '.omp/skills/trail-think/SKILL.md'), true);
-      r = runInstall(repo, ['--host', 'omp', '--force']);
+      r = runInstall(repo, hostFlags('omp', '--force'));
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.equal(read(repo, '.omp/extensions/trail/index.ts'), read(KIT, '.trail/hook-templates/omp/index.ts'));
       assert.equal(read(repo, '.omp/extensions/other/keep.ts'), 'export default 1;\n');
@@ -1167,13 +1184,13 @@ test('AC-3/AC-5 Pi/OMP/OpenCode：设置合并与还原、扩展注册跳过、�
     try {
       const original = { name: 'fixture-oc', dependencies: { foo: '1.0.0' }, custom: { keep: true } };
       write(repo, '.opencode/package.json', `${JSON.stringify(original, null, 2)}\n`);
-      const r = runInstall(repo, ['--host', 'opencode']);
+      const r = runInstall(repo, hostFlags('opencode'));
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.deepEqual(readJson(repo, '.opencode/package.json'), { ...original, type: 'module' });
       const plugin = '.opencode/plugins/trail/index.js';
       assert.equal(read(repo, plugin), read(KIT, '.trail/hook-templates/opencode/index.js'));
       assert.equal(readJson(repo, '.trail/.install-manifest.json').opencodeTypeAdded, true);
-      assert.equal(runInstall(repo, ['--host', 'opencode']).status, 0);
+      assert.equal(runInstall(repo, hostFlags('opencode')).status, 0);
       assert.deepEqual(readJson(repo, '.opencode/package.json'), { ...original, type: 'module' });
       assert.equal(runInstall(repo, ['--check']).status, 0);
       const u = runInstall(repo, ['--uninstall']);
@@ -1188,7 +1205,7 @@ test('AC-3/AC-5 Pi/OMP/OpenCode：设置合并与还原、扩展注册跳过、�
   {
     const repo = makeRepo();
     try {
-      assert.equal(runInstall(repo, ['--host', 'opencode']).status, 0);
+      assert.equal(runInstall(repo, hostFlags('opencode')).status, 0);
       assert.deepEqual(readJson(repo, '.opencode/package.json'), { type: 'module' });
       assert.equal(readJson(repo, '.trail/.install-manifest.json').opencodeTypeAdded, true);
       assert.equal(runInstall(repo, ['--uninstall']).status, 0);
@@ -1206,7 +1223,7 @@ test('AC-3/AC-5 Pi/OMP/OpenCode：设置合并与还原、扩展注册跳过、�
     try {
       write(repo, '.claude/skills/trail-think/SKILL.md', '# 我的 trail-think 定制\n');
       write(repo, '.claude/skills/my-custom/SKILL.md', '# my skill\n');
-      const r = runInstall(repo, ['--host', 'claude'], { allowFail: true });
+      const r = runInstall(repo, hostFlags('claude'), { allowFail: true });
       assert.equal(r.status, 1);
       assert.match(r.stdout, /冲突 1/);
       assert.equal(read(repo, '.claude/skills/trail-think/SKILL.md'), '# 我的 trail-think 定制\n');

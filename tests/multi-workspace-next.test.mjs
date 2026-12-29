@@ -92,7 +92,7 @@ function snapshotTree(root) {
 test('AC-1/AC-3 多工作区与会话：切换指针、归属标签、status/doctor/NOW/Hook 只读且不混淆任务', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     // 会话 A 在主根建任务 A；会话 B 用 --worktree 并行建任务 B。
     let r = runTrail(repo, ['new', 'local-a', '--title', '主根任务 A'], { env: SA });
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -284,7 +284,7 @@ test('AC-1/AC-3 多工作区与会话：切换指针、归属标签、status/doc
 test('AC-1/AC-3/AC-4 无会话身份的 worktree 多任务：next/resume/钩子列出不任选；同工作区双活跃仍 blocked', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     // 两个 worktree 各自建一个任务（未识别会话：不写 owner），主根没有本地活跃任务。
     const wtA = path.join(repo, '.trail', 'worktrees', 'alpha');
     const wtB = path.join(repo, '.trail', 'worktrees', 'beta');

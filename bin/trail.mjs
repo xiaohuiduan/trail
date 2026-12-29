@@ -21,19 +21,25 @@ function helpText() {
 用法：trail <命令> [参数]
 
 初始化（全局命令）：
-  trail init [--host <id>[,<id>...]]... [dsh|zcode] [--dsh|--zcode] [--target <目录>]
+  trail init --<宿主> [--<宿主>]... [--target <目录>]
              [--import-trellis | --no-import-trellis] [--keep-trellis] [--bak-dir <目录>]
              [--no-hooks] [--dry-run] [--force] [--with-zcode-hooks | --no-zcode-hooks]
   trail init [--target <目录>] [选项]        # 交互终端里用方向键 + 空格选择宿主
       在目标项目安装 Trail；默认目标为当前 git 仓库根（或 --target）。
-      --host 选择宿主（可重复或逗号分隔，支持别名；首次未指定 = dsh + zcode；已安装宿主追加不删除，
-      完整宿主清单/自动 hook 信任步骤见 README 与 node install.mjs --help）。
-      没有用 --host / --dsh / --zcode 指定宿主，且 stdin 与 stdout 都是终端时，会显示 12 个宿主的
-      多选选择框：上下方向键移动，空格勾选/取消，回车确认，Ctrl+C 取消（退出码 130）。首次默认
-      勾选 dsh 与 zcode；已安装宿主保留；取消或输入结束（EOF）不写任何文件。非交互环境（管道、
-      CI、Agent 调用）不显示选择框、不等待输入，仍按默认 dsh + zcode 或 --host 参数安装；
-      --dry-run / --check / --uninstall / --update / --help 不进入选择框。
-      --keep-trellis 只控制不迁移旧 Trellis，仍会弹出选择框（除非用 --host / --dsh / --zcode 指定宿主）。
+      宿主开关（12 个规范 id，可任意组合）：--dsh --zcode --claude-code --codex --opencode --trae
+      --codebuddy --qoder --minimax --pi --omp --kimi。例如 trail init --dsh、trail init --codex、
+      trail init --dsh --codex。只装所选宿主的专属文件；已安装宿主追加不删除，没有默认宿主；
+      不接受 --host <id>、宿主别名开关（如 --claude、--mcode）或位置参数。
+      没有给宿主开关、且 stdin 与 stdout 都是终端时，会显示 12 个宿主的多选选择框：上下方向键移动，
+      空格勾选/取消，回车确认，Ctrl+C 或 Esc 取消（退出码 130）。首次全部不勾选、没有“默认”标记，
+      必须用空格勾选至少一个宿主；已安装宿主预选并保留（空格不能取消）；取消或输入结束（EOF）
+      不写任何文件。非交互环境（管道、CI、Agent 调用）或 --dry-run 没有给宿主开关时直接报错
+      并以退出码 2 结束（至少选择一个宿主并给出示例），不写任何文件；--dry-run / --check /
+      --help 不进入选择框。--uninstall / --update 不属于 trail init：卸载用 trail uninstall，
+      刷新受管文件用 trail update；与 init 同用会报参数错误并退出 2，不写任何文件。
+      --zcode（含 --dsh --zcode）仍自动合并目标已有的非 Trail ZCode hooks；只给 --dsh
+      而不给 --zcode 时跳过 ZCode hooks；也可用 --with-zcode-hooks / --no-zcode-hooks 显式指定。
+      --keep-trellis 只控制不迁移旧 Trellis，仍会弹出选择框（除非给了 --<宿主> 开关）。
       检测到 Trellis 时：终端会询问是否导入；非交互环境需显式给 --import-trellis / --no-import-trellis。
       迁移会把 .trellis 与 Trellis 的 skills/agents/commands/hooks 移到 bak/trellis-<时间戳>/，
       不删除、可恢复；导入会把 md/txt 原样复制，并把 task.json / check.jsonl / implement.jsonl
@@ -82,10 +88,11 @@ function helpText() {
   trail --help | -h | help  本帮助
 
 示例：
-  trail init
-  trail init --host claude --host codex
+  trail init --codex
   trail init --dsh
-  trail --init dsh --import-trellis
+  trail init --dsh --codex
+  trail init --dsh --import-trellis
+  trail init                      # 交互终端里用方向键 + 空格选择宿主
   trail new add-tag-filter --title "加标签筛选"
   trail next
   trail resume
@@ -126,15 +133,13 @@ function runNode(script, args, opts = {}) {
 
 function cmdInit(rest) {
   let args = [...rest];
-  if (args[0] && ['dsh', 'zcode'].includes(String(args[0]).toLowerCase())) {
-    args[0] = `--${String(args[0]).toLowerCase()}`;
-  }
-  if (!args.includes('--help') && !args.includes('-h')) {
-    const hasTarget = args.some((a) => a === '--target' || String(a).startsWith('--target='));
-    if (!hasTarget) {
-      const root = gitRoot(process.cwd());
-      if (root) args = ['--target', root, ...args];
-    }
+  const helpRequested = args.includes('--help') || args.includes('-h');
+  const hasTarget = args.some((a) => a === '--target' || String(a).startsWith('--target='));
+  if (!helpRequested && !hasTarget) {
+    const root = gitRoot(process.cwd());
+    if (root) args = ['--target', root, ...args];
+    // 非 Git 目录不注入 --target；位置参数与 --uninstall / --update 等非 init 选项都由安装器统一
+    // 在目标校验前按参数错误拒绝（退出 2），不会被当作目标目录，也不会落入「至少选择一个宿主」。
   }
   return runNode(INSTALLER, ['--init', ...args], { cwd: process.cwd() });
 }
@@ -419,7 +424,12 @@ function main() {
   }
   let cmd = argv[0];
   let rest = argv.slice(1);
-  if (cmd === '--init') cmd = 'init';
+  if (cmd === '--init') {
+    console.error(
+      '✗ 已不再支持 trail --init：请改用 trail init，并用规范宿主开关选择宿主（例如 trail init --dsh，或 trail init --codex）。未写入任何文件。',
+    );
+    return 2;
+  }
   if (cmd === 'init') return cmdInit(rest);
   if (cmd === 'uninstall') return cmdUninstall(rest);
   if (cmd === 'restore-trellis') return cmdRestore(rest);

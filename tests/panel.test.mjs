@@ -154,7 +154,7 @@ function embeddedData(html) {
 test('AC-1 panel --json：空仓库可解析；任务在 think/wait/build/check/review/finish 各阶段字段齐全', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
 
     let { r, data } = panelJson(repo);
     assert.equal(r.status, 0, r.stderr);
@@ -286,8 +286,8 @@ test('AC-2 多仓库 + worktree + 归档旧任务 + 损坏条目 + 索引管理'
   const idx = path.join(idxDir, 'panel-repos.json');
   let child = null;
   try {
-    installRepo(repoA);
-    installRepo(repoB);
+    installRepo(repoA, { extra: ['--dsh', '--zcode'] });
+    installRepo(repoB, { extra: ['--dsh', '--zcode'] });
 
     // 两个仓库里同名任务 ID（同一天同一 slug）。
     let r = runTrail(repoA, ['new', 'dup-task', '--title', '仓库A 同名任务']);
@@ -503,7 +503,7 @@ test('AC-3 panel --port 0：只绑 127.0.0.1、返回可访问 HTML（转义、�
   const repo = makeRepo();
   let child = null;
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     assert.ok(exists(repo, '.trail/lib/panel.mjs'), '安装器应把新增的 .trail/lib/panel.mjs 一起装上');
     const manifest = JSON.parse(read(repo, '.trail/.install-manifest.json'));
     assert.ok(manifest.files['.trail/lib/panel.mjs'], '安装清单应登记 .trail/lib/panel.mjs');
@@ -613,7 +613,7 @@ test('AC-4 帮助、全局 CLI 帮助与 README 都能查到 panel 用法与关�
 test('修复 Minor-1：把自己的 linked worktree 当 --repos 传入时归一到主仓，不重复、不误判当前工作区/过期', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     // 主仓建一个任务并走完验证 Run，确保“主仓当前工作树”有有效证据。
     let r = runTrail(repo, ['new', 'main-task', '--title', '主仓任务']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -670,7 +670,7 @@ test('修复 Minor-1：把自己的 linked worktree 当 --repos 传入时归一�
 test('修复 Minor-3：多值选项后的 -h 不被吞作值，显示帮助', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     for (const args of [
       ['panel', '--json', '--repos', '.', '-h'],
       ['panel', '--repos', '.', '--all-repos', '-h'],
@@ -700,8 +700,8 @@ test('修复 Minor-2：全局 bin 在项目子目录运行时，panel 相对路�
   const idx = path.join(idxDir, 'index.json');
   try {
     // 先安装项目，再把测试仓库自身作为“另一个仓库”装好（两个仓库都有 panel 命令与 .trail）。
-    installRepo(repo);
-    installRepo(other);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
+    installRepo(other, { extra: ['--dsh', '--zcode'] });
     const sub = path.join(repo, 'tests');
     fs.mkdirSync(sub, { recursive: true });
 

@@ -65,7 +65,7 @@ test('A6 决策/坑接受有限、明确的「没有」写法，拒绝模糊否�
 test('A6 收尾门：显式「没有」写法与加粗字段能通过，模糊否定仍被拒', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'none-forms', '--title', '显式没有写法']);
     assert.equal(r.status, 0, r.stderr);
     let id = activeTaskId(repo);
@@ -113,7 +113,7 @@ test('A6 收尾门：显式「没有」写法与加粗字段能通过，模糊�
 test('A7 approve 的 --note 必填且去空白后非空；非空通过，重批同样校验', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'approve-note', '--title', '批准原话']);
     assert.equal(r.status, 0, r.stderr);
     const id = activeTaskId(repo);
@@ -150,7 +150,7 @@ test('A8 config.checks 为空时 new 警告但仍成功；非空不警告', () =
   const repo = makeRepo();
   const repo2 = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     configureChecks(repo, []);
     git(repo, ['add', '-A']);
     git(repo, ['commit', '-m', 'chore: empty checks']);
@@ -160,7 +160,7 @@ test('A8 config.checks 为空时 new 警告但仍成功；非空不警告', () =
     assert.match(r.stdout, /checks 为空[^\n]*trail verify --cmd|checks 为空[^\n]*配置检查命令/);
     assert.ok(exists(repo, `.trail/tasks/${activeTaskId(repo)}/state.md`), '空 checks 不应阻止建任务');
 
-    installRepo(repo2);
+    installRepo(repo2, { extra: ['--dsh', '--zcode'] });
     r = runTrail(repo2, ['new', 'has-checks', '--title', '已配检查']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.doesNotMatch(r.stdout, /checks 为空/);
@@ -173,7 +173,7 @@ test('A8 config.checks 为空时 new 警告但仍成功；非空不警告', () =
 test('A9 续接卡决策/坑行只出现单层列表符；parseLogEntries 仍返回原文', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const id = prepareApprovedStandard(repo);
     writeDecisions(repo, id, '- D1（2026-12-24）：筛选在客户端做，接口保持不动。为什么：数据量小。放弃：服务端过滤。代价：数据大时需迁移。');
     writePitfalls(repo, id, '- P1（2026-12-24）：空查询时 includes 会匹配全部。根因：未先判空。修法：先 trim。避免：加测试。');

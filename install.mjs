@@ -2,7 +2,7 @@
 /**
  * Trail 安装器：把 kit（本仓库）的受管文件装进目标项目。
  *
- *   node install.mjs --target <项目> [--host <id>]... [--dry-run] [--force] [--with-zcode-hooks] [--no-zcode-hooks] [--no-hooks]
+ *   node install.mjs --target <项目> [--<宿主>]... [--dry-run] [--force] [--with-zcode-hooks] [--no-zcode-hooks] [--no-hooks]
  *   node install.mjs --target <项目> --check
  *   trail uninstall [--target <项目>] [--force] [--dry-run]   # 调用本安装器的 --uninstall
  *   node install.mjs --target <项目> --uninstall [--force]
@@ -10,10 +10,12 @@
  *
  * 设计：
  * - 复制，不依赖 symlink；全部写受管文件与明确的受管块。
- * - 宿主集合来自 .trail/lib/hosts.mjs（唯一注册表）；未指定 --host 时首次安装默认 DSH + ZCode；
- *   已安装宿主追加不删除。显式 --host 只装所选宿主的专属文件。
- * - 目标已有非 Trail 的 ZCode hooks 时默认不合并，需显式 --with-zcode-hooks；其它宿主的 hooks/settings
- *   只追加/移除 Trail 条目（保留用户键，非法结构跳过并警告）。
+ * - 宿主集合来自 .trail/lib/hosts.mjs（唯一注册表）；宿主只能通过规范 --<id> 开关选择（12 个，可任意组合），
+ *   没有默认宿主：非交互或 --dry-run 未给开关直接报错退出 2，交互终端弹出首次全不勾选的选择框。
+ *   已安装宿主追加不删除；旧清单没有 hosts 字段时按 dsh + zcode 兼容。
+ * - 目标已有非 Trail 的 ZCode hooks 时默认不合并，需显式 --with-zcode-hooks；为保留既有行为，
+ *   规范 --zcode（含 --dsh --zcode）会自动合并，只给 --dsh 而不给 --zcode 时跳过 ZCode hooks。
+ *   其它宿主的 hooks/settings 只追加/移除 Trail 条目（保留用户键，非法结构跳过并警告）。
  * - 先写临时文件再 rename；改用户配置文件前备份到 .trail/.backups/。
  * - 幂等：重复安装不产生差异；升级只覆盖「用户没改过」的受管文件。
  */
@@ -83,45 +85,56 @@ function usage() {
   return `Trail ${kitVersion()} 安装器
 
 用法：
-  trail init [--host <id>[,<id>...]]... [--target <项目目录>] [选项]
-  trail init [dsh|zcode] [--dsh|--zcode] [选项]
+  trail init --<宿主> [--<宿主>]... [--target <项目目录>] [选项]
+  trail init --dsh
+  trail init --codex
+  trail init --dsh --codex
   trail init [--target <项目目录>] [选项]        # 在交互终端里用方向键 + 空格选择宿主
-  trail --init --host claude --host codex
   trail uninstall [--target <项目目录>] [--force] [--dry-run]
   node install.mjs --target <项目目录> [选项]
   node install.mjs --update --target <项目目录> [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
 
 选项：
   --init                  初始化入口（等价于全局 trail init）；支持 Trellis 检测/导入/备份
-  --host <id>             选择宿主（可重复或逗号分隔，支持别名）：${listHostIds().join(' / ')}
-                          首次安装只装所选宿主；已安装宿主追加不删除；未指定且首次安装 = dsh + zcode
-  --dsh / --zcode         旧别名：等价于 --host dsh / --host zcode（不再顺带写另一宿主的专属文件）
-  交互选择                在 stdin 与 stdout 都是终端、且没有用 --host / --dsh / --zcode 指定宿主时，
+  宿主开关（12 个规范 id，可任意组合）：
+    ${listHostIds().map((id) => `--${id}`).join(' / ')}
+                          选择要安装的宿主；可重复/组合，只装所选宿主的专属文件；已安装宿主追加不删除。
+                          不接受 --host <id>、宿主别名开关或位置参数；首次没有默认宿主。
+  交互选择                在 stdin 与 stdout 都是终端、且没有用 --<宿主> 开关指定宿主时，
                           会显示 12 个宿主的多选列表：上下方向键移动、空格勾选/取消、回车确认、
-                          Ctrl+C 取消；首次默认勾选 dsh 与 zcode，已安装宿主保留。取消或输入结束
-                          （EOF）不会写入任何文件。非交互环境（管道、CI、Agent 调用）不等待输入，
-                          仍按默认 dsh + zcode 或 --host 参数安装；--dry-run / --check / --uninstall /
-                          --update / --help 不显示选择框；--keep-trellis 只控制是否共存，仍会弹出选择框。
+                          Ctrl+C 或 Esc 取消；首次全部不勾选，必须用空格勾选至少一个；已安装宿主预选
+                          并保留（空格不能取消）。取消、Esc 或输入结束（EOF）不会写入任何文件。
+                          非交互环境（管道、CI、Agent 调用）或 --dry-run 没有给宿主开关时直接报错
+                          （退出码 2，至少选择一个宿主并给出示例），不写入任何文件；--dry-run /
+                          --check / --help 不显示选择框。--uninstall / --update 不在 --init 下使用：
+                          卸载请运行 trail uninstall（或去掉 --init 用 install.mjs --uninstall）；
+                          刷新受管文件请运行 trail update（或 install.mjs --update）；配合 --init
+                          传入会报参数错误并以退出码 2 结束、不写入任何文件。--keep-trellis 只控制
+                          是否共存，仍会弹出选择框（除非给了宿主开关）。
   --no-hooks              不安装任何自动 hook（ZCode、JSON 宿主、Pi/OMP/OpenCode 扩展/插件都跳过）；
                           已有 Trail 注册不因它被删除
   --import-trellis        检测到 Trellis 时导入文档与任务元数据（md/txt + task.json + check/implement.jsonl）
   --no-import-trellis     检测到 Trellis 时只备份/停用，不导入
-  --keep-trellis          不迁移 Trellis（保留共存；不会询问导入）。仍会弹出宿主选择框（除非用 --host/--dsh/--zcode 指定宿主）
+  --keep-trellis          不迁移 Trellis（保留共存；不会询问导入）。仍会弹出宿主选择框（除非给了 --<宿主> 开关）
                           仅控制是否与旧 Trellis 共存，与选择宿主无关
   --bak-dir <dir>         Trellis 备份根目录（默认 bak；备份实际写到 <dir>/trellis-<时间戳>/）
-  --target <dir>          目标项目根（必须是 git 仓库根；也可作为位置参数）
+  --target <dir>          目标项目根（必须是 git 仓库根；底层非 init 安装命令也可作为第一个位置参数；trail init / --init 请用 --target）
   --dry-run               只显示将做什么，不写任何文件
   --force                 覆盖用户改过的受管文件 / 强制合并 hooks / 卸载时删除改过的受管文件
-  --check                 只检查目标项目与安装清单是否一致（受管文件、已装宿主技能/指令/hook 注册）；不安装
+  --check                 只检查目标项目与安装清单是否一致（受管文件、已装宿主技能/指令/hook 注册）；不安装。
+                          init 下只读检查，不要求宿主开关；不能与 --uninstall 同时用（互斥，退出 2、不写文件）
                           受管文本按 LF 规范哈希比较，CRLF/LF 往返不算改动；旧清单的原始哈希仍识别
   --with-zcode-hooks      目标 .zcode/config.json 已有别的 hooks 时，仍合并写入 Trail 的 SessionStart / UserPromptSubmit
-  --no-zcode-hooks        只跳过 ZCode hooks（其它宿主仍安装；--no-hooks 会跳过全部）
+                          规范 --zcode（含 --dsh --zcode）会自动合并；只给 --dsh 而不给 --zcode 时会跳过 ZCode hooks
+  --no-zcode-hooks        只跳过 ZCode hooks（其它宿主仍安装；--no-hooks 会跳过全部）；只给 --dsh 而不给 --zcode 时也会跳过
   --uninstall             卸载受管文件、AGENTS 块、ZCode 与其它宿主的 Trail hook 条目、插件/扩展注册与
                           Trail 添加的 OpenCode package type；保留用户设置、任务记录与 .trail/ 数据。
                           已全局安装时在项目目录运行 trail uninstall（它调用本安装器的 --uninstall）
+                          不属于 --init：与 --init 同用会报参数错误并退出 2，不卸载、不写文件
   --update                由全局 trail update 调用：用本 CLI 自带模板刷新已安装项目的受管文件（缺失补装、
                           未改过自动升级、改过的按冲突策略处理；只为安装时真实生成的 hook 资产做升级，不补装安装时跳过的扩展/插件；不装/卸宿主、不改 hook 注册、不动用户文件）
                           --dry-run 只打印计划、不写文件也不询问（计划成功退出码 0；参数错误退出 2）；无冲突标志且非交互时跳过冲突并退出 1
+                          不属于 --init：与 --init 同用会报参数错误并退出 2，不写文件
   --allow-downgrade       配合 --update：项目清单 kitVersion 高于调用方 CLI 时仍按调用方模板刷新并记录调用方版本
   --skip-all              配合 --update：跳过全部冲突文件（保留原文件与清单哈希；退出 1）
   --create-new            配合 --update：为冲突文件写 <文件>.new 副本（保留原文件与清单哈希；退出 1）
@@ -134,7 +147,7 @@ function usage() {
   .trail/.gitattributes                                   journal/*.md merge=union（合并时两边追加自动保留）
   .trail/.gitignore                                       worktrees/NOW.md/.runtime 等本地路径不提交（NOW.md 从索引移出，文件保留）
   .agents/skills/trail-*/SKILL.md（+ references）         共享的 10 个技能
-  宿主技能目录（按 --host 复制）：Claude Code .claude/skills、OpenCode .opencode/skills、Trae .trae/skills、
+  宿主技能目录（按所选宿主复制）：Claude Code .claude/skills、OpenCode .opencode/skills、Trae .trae/skills、
     CodeBuddy .codebuddy/skills、Qoder .qoder/skills、MiniMax Code .minimax/skills、OMP .omp/skills；
     DSH / ZCode / Codex / Pi / Kimi Code 直接读共享 .agents/skills
   .claude/rules/trail.md（仅 Claude Code）                  @../../AGENTS.md
@@ -678,7 +691,7 @@ export async function resolveInitHostSelection({
   if (!shouldPromptHostSelection({ isTTY: Boolean(interactive), hasExplicitHosts: explicit.length > 0, flags })) {
     return { prompted: false, cancelled: false, selected: explicit };
   }
-  // 已安装宿主从安装清单读取：缺失/损坏按首次安装（默认 dsh + zcode）处理。
+  // 已安装宿主从安装清单读取：缺失/损坏按首次安装（无预选）处理；旧清单没有 hosts 字段按 dsh + zcode 兼容。
   let installed = null;
   if (target) {
     const manifestFile = path.join(target, '.trail', '.install-manifest.json');
@@ -696,44 +709,93 @@ export async function resolveInitHostSelection({
   return { prompted: true, cancelled: false, selected };
 }
 
+/** 从已解析的布尔标志收集规范宿主开关（--dsh、--codex…），按注册表顺序返回 id 数组。 */
+function selectedHostFlags(flags = {}) {
+  return HOSTS.filter((h) => flags[h.id] === true).map((h) => h.id);
+}
+
+/**
+ * 规范宿主开关对应的 ZCode hooks 隐式规则（恢复既有行为，不改合并/跳过逻辑本身）：
+ * - 给了 --zcode：未显式 --no-zcode-hooks / --no-hooks 时自动合并（等价于带 --with-zcode-hooks）；
+ * - 只给 --dsh、没给 --zcode：自动跳过 ZCode hooks（等价于带 --no-zcode-hooks），无论 hostList 里是否已有 zcode。
+ * 只按显式开关判断；选择框勾选或清单里已有的宿主不触发这两条规则（保持旧 --host / 选择框的语义）。
+ */
+function zcodeHookFlagsFor(flags = {}) {
+  const explicitZcode = flags.zcode === true;
+  const explicitDsh = flags.dsh === true;
+  const forceZcodeMerge = explicitZcode && !flags['no-zcode-hooks'] && !flags['no-hooks'];
+  const forceSkipZcode = explicitDsh && !explicitZcode;
+  return {
+    'no-zcode-hooks': Boolean(flags['no-zcode-hooks'] || forceSkipZcode),
+    'with-zcode-hooks': Boolean(flags['with-zcode-hooks'] || forceZcodeMerge),
+  };
+}
+
+/** 没有给出宿主开关时的统一报错：退出码 2，提示至少选择一个并给示例，不写任何文件。 */
+function failNoHostsSelected() {
+  fail(
+    '至少选择一个宿主：用规范宿主开关指定，例如 trail init --dsh 或 trail init --codex（可组合：trail init --dsh --codex）。\n' +
+      `  可用开关：${listHostIds().map((id) => `--${id}`).join(' ')}。\n` +
+      '  交互终端（stdin 与 stdout 都是 TTY）且不加 --dry-run 时可以直接运行 trail init，用空格勾选宿主。\n' +
+      '  未写入任何文件。',
+    2,
+  );
+}
+
+function failCheckUninstallConflict() {
+  fail(
+    '--check 与 --uninstall 不能同时用：--check 只读检查，不卸载。卸载请运行 trail uninstall（或去掉 --init 用 install.mjs --uninstall）；未卸载、未写入任何文件。',
+    2,
+  );
+}
+
 async function runInit(flags, positionals) {
-  const pos = [...positionals];
-  const legacyHosts = [];
-  if (flags.dsh) legacyHosts.push('dsh');
-  if (flags.zcode) legacyHosts.push('zcode');
-  let positionalLegacy = '';
-  if (pos[0] && ['dsh', 'zcode'].includes(String(pos[0]).toLowerCase())) {
-    positionalLegacy = String(pos.shift()).toLowerCase();
-    legacyHosts.push(positionalLegacy);
+  // trail init / --init 不接受任何位置参数：宿主只能用规范开关，目标只能用 --target；
+  // 在目标校验前拒绝，避免把 dsh 等宿主名当目标目录后报「目标不存在」exit 1。
+  if (positionals.length > 0) {
+    fail(
+      `多余参数：${positionals.join(' ')}（宿主只能用 --<宿主> 开关选择，例如 --dsh；位置参数不再支持，目标请用 --target <目录>）。\n` +
+        `  可用开关：${listHostIds().map((id) => `--${id}`).join(' / ')}。\n` +
+        '  未写入任何文件。',
+      2,
+    );
   }
-  if (pos.length > 0 && !flags.target) flags.target = pos.shift();
-  if (pos.length > 0) fail(`多余参数：${pos.join(' ')}`);
+  // --uninstall / --update 不属于 --init：明确报参数错误并退出 2，不能落到下面的安装路径，更不能被当成只读检查的附属动作。
+  if (flags.check && flags.uninstall) {
+    failCheckUninstallConflict();
+  }
+  if (flags.uninstall) {
+    fail(
+      '--uninstall 不能与 --init 同时用：卸载请运行 trail uninstall（或去掉 --init 用 install.mjs --uninstall）；未卸载、未写入任何文件。',
+      2,
+    );
+  }
+  if (flags.update) {
+    fail('--update 不能与 --init 同时用：刷新受管文件请运行 trail update（或去掉 --init 用 install.mjs --update）；未更新、未写入任何文件。', 2);
+  }
   if (flags['no-hooks'] && flags['with-zcode-hooks']) fail('--no-hooks 与 --with-zcode-hooks 不能同时用。');
   if (flags['import-trellis'] && flags['no-import-trellis']) fail('--import-trellis 与 --no-import-trellis 不能同时用。');
   if (flags['keep-trellis'] && (flags['import-trellis'] || flags['no-import-trellis'])) fail('--keep-trellis 不能与 --import-trellis / --no-import-trellis 同时用。');
-  const explicitNewHostsRaw = Array.isArray(flags.host) ? flags.host : flags.host !== undefined ? [flags.host] : [];
-  let hostList = normalizeHostList([
-    ...explicitNewHostsRaw,
-    ...legacyHosts,
-  ]);
-  const legacyZcode = Boolean(flags.zcode) || positionalLegacy === 'zcode';
-  const legacyDsh = Boolean(flags.dsh) || positionalLegacy === 'dsh';
-  const newHostsIncludeZcode = normalizeHostList(explicitNewHostsRaw).includes('zcode');
-  const forceZcodeMerge = legacyZcode && !flags['no-zcode-hooks'] && !flags['no-hooks'];
-  const forceSkipZcode = legacyDsh && !legacyZcode && !newHostsIncludeZcode;
-  const target = prepareTarget(flags.target || process.cwd());
+  let hostList = selectedHostFlags(flags);
   const dry = Boolean(flags['dry-run']);
+  // 没有宿主开关且不会进入选择框（非 TTY、或 --dry-run）：先于目标校验、Trellis 迁移和任何写入直接报错。
+  const interactiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  // init --check 是只读检查：不要求宿主开关，也不进入选择框，直接走安装器的 --check。
+  // --uninstall / --update 已在上面拒绝，--check 分支不再有可执行的非只读动作。
+  if (flags.check) {
+    const target = prepareTarget(flags.target || process.cwd());
+    return doCheck(target);
+  }
+  const willPrompt =
+    interactiveTty && shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: hostList.length > 0, flags }) && !dry;
+  if (hostList.length === 0 && !willPrompt) failNoHostsSelected();
+  const target = prepareTarget(flags.target || process.cwd());
   const keep = Boolean(flags['keep-trellis']);
   const detection = detectTrellis(target);
   // 交互终端且未显式指定宿主时显示选择框；已安装宿主会预选并锁定（追加不删除）。
-  // 非 TTY（CI、管道、Agent 调用）不进入选择框，hostList 为空时照旧由 resolveInstalledHosts 决定。
-  const interactiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  // --keep-trellis 只控制是否与旧 Trellis 共存，与是否选择宿主无关；只有 --host/--dsh/--zcode 能跳过选择框。
-  if (
-    interactiveTty &&
-    shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: hostList.length > 0, flags }) &&
-    !dry
-  ) {
+  // 非 TTY（CI、管道、Agent 调用）或 --dry-run 没有宿主开关时直接报错，不进入选择框、不写文件。
+  // --keep-trellis 只控制是否与旧 Trellis 共存，与是否选择宿主无关；只有宿主开关能跳过选择框。
+  if (willPrompt) {
     const picked = await resolveInitHostSelection({
       target,
       flags: { ...flags, help: false, version: false },
@@ -750,8 +812,7 @@ async function runInit(flags, positionals) {
   const installFlags = {
     ...flags,
     host: hostList,
-    'no-zcode-hooks': Boolean(flags['no-zcode-hooks'] || forceSkipZcode),
-    'with-zcode-hooks': Boolean(flags['with-zcode-hooks'] || forceZcodeMerge),
+    ...zcodeHookFlagsFor(flags),
   };
   if (!detection.found || keep) {
     if (detection.found) {
@@ -1282,7 +1343,10 @@ export async function doUpdate(target, flags, io = {}) {
 }
 
 async function main(argv = process.argv.slice(2)) {
-  const { flags, positionals } = parseArgs(argv, {
+  const hostFlagSpec = Object.fromEntries(listHostIds().map((id) => [id, { type: 'boolean' }]));
+  let parsed;
+  try {
+    parsed = parseArgs(argv, {
     target: { type: 'string' },
     'dry-run': { type: 'boolean' },
     check: { type: 'boolean' },
@@ -1291,10 +1355,8 @@ async function main(argv = process.argv.slice(2)) {
     'with-zcode-hooks': { type: 'boolean' },
     'no-zcode-hooks': { type: 'boolean' },
     'no-hooks': { type: 'boolean' },
-    host: { type: 'multi' },
     init: { type: 'boolean' },
-    dsh: { type: 'boolean' },
-    zcode: { type: 'boolean' },
+    ...hostFlagSpec,
     'import-trellis': { type: 'boolean' },
     'no-import-trellis': { type: 'boolean' },
     'keep-trellis': { type: 'boolean' },
@@ -1306,6 +1368,15 @@ async function main(argv = process.argv.slice(2)) {
     help: { type: 'boolean' },
     version: { type: 'boolean' },
   });
+  } catch (err) {
+    fail(
+      `${err && err.message ? err.message : err}\n` +
+        `  宿主只能用规范 --<宿主> 开关选择（例如 --dsh、--codex）；不支持 --host <id>、宿主别名或位置参数。\n` +
+        `  可用开关：${listHostIds().map((id) => `--${id}`).join(' ')}。`,
+      2,
+    );
+  }
+  const { flags, positionals } = parsed;
   if (flags.version) {
     console.log(`trail installer ${kitVersion()}`);
     return 0;
@@ -1342,22 +1413,35 @@ async function main(argv = process.argv.slice(2)) {
     console.log(usage());
     return flags.help ? 0 : 2;
   }
+  if (flags.check && flags.uninstall) failCheckUninstallConflict();
+  // 宿主只能用规范 --<id> 开关选择：--target 已给出时不再接受位置参数；
+  // 非 init 模式的单独位置参数作为目标（底层安装器的兼容写法）；看起来像宿主 id/别名且当前不存在的一律按多余参数拒绝。
+  if (positionals.length > 0) {
+    const positionalTarget = !flags.target && positionals.length === 1 ? positionals[0] : null;
+    const extra = positionals.filter((p) => {
+      if (flags.target || p !== positionalTarget) return true;
+      const raw = String(p);
+      if (raw.includes('/') || raw.includes('\\') || raw === '.' || raw === '..') return false;
+      if (getHost(raw)) return true;
+      return /^[a-z][a-z0-9-]{0,31}$/i.test(raw) && !exists(path.resolve(raw));
+    });
+    if (extra.length > 0) {
+      fail(
+        `多余参数：${extra.join(' ')}（宿主只能用 --<宿主> 开关选择，例如 --dsh；位置参数不再支持）。\n` +
+          `  可用开关：${listHostIds().map((id) => `--${id}`).join(' / ')}。\n` +
+          '  未写入任何文件。',
+        2,
+      );
+    }
+  }
   const target = prepareTarget(flags.target || positionals[0]);
   if (flags.check) return doCheck(target);
   if (flags.uninstall) return doUninstall(target, { dryRun: Boolean(flags['dry-run']), force: Boolean(flags.force) });
-  const rawNewHosts = Array.isArray(flags.host) ? flags.host : flags.host !== undefined ? [flags.host] : [];
-  const hostList = normalizeHostList([
-    ...rawNewHosts,
-    ...(flags.dsh ? ['dsh'] : []),
-    ...(flags.zcode ? ['zcode'] : []),
-  ]);
-  const forceZcodeMerge = Boolean(flags.zcode) && !flags['no-zcode-hooks'] && !flags['no-hooks'];
-  const forceSkipZcode = Boolean(flags.dsh) && !flags.zcode && !normalizeHostList(rawNewHosts).includes('zcode');
+  const hostList = selectedHostFlags(flags);
   return doInstall(target, {
     ...flags,
     host: hostList,
-    'no-zcode-hooks': Boolean(flags['no-zcode-hooks'] || forceSkipZcode),
-    'with-zcode-hooks': Boolean(flags['with-zcode-hooks'] || forceZcodeMerge),
+    ...zcodeHookFlagsFor(flags),
   });
 }
 
@@ -1373,6 +1457,7 @@ function doInstall(target, flags) {
   const explicitHosts = normalizeHostList(
     Array.isArray(flags.host) ? flags.host : flags.host !== undefined ? [flags.host] : [],
   );
+  if (prev === null && explicitHosts.length === 0) failNoHostsSelected();
   const installHostIds =
     prev === null
       ? resolveInstalledHosts(null, explicitHosts)
