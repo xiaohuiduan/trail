@@ -52,6 +52,8 @@ function helpText() {
       升级本机 npm 全局安装的 @trail-workflow/trail（默认 @latest），不改当前项目文件。
       --tag 指定发行标签或版本（只允许字母、数字、点、连字符和下划线，如 beta、1.2.3）；
       --dry-run 只打印将执行的 npm 命令，不实际调用 npm。
+      真实升级成功后读取 npm 全局包的 package.json 版本并打印实际版本号；
+      --dry-run 和升级失败不读取版本号，读取失败时提示「未能读取当前安装版本，可运行 trail --version 确认」。
       这是 npm 全局安装；若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。
       npm 不在 PATH 或安装失败时退出码非零，现有 CLI 与项目文件不改动。
   trail update [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
@@ -224,7 +226,7 @@ function upgradeHelpText() {
   --tag <tag|版本>  指定发行标签或版本（如 latest、beta、1.2.3）；默认 latest。
                     只允许字母、数字、点、连字符和下划线（[A-Za-z0-9._-]），且不能以连字符开头；
                     非法值直接报错并以退出码 2 结束，不调用 npm。
-  --dry-run         只打印将执行的 npm 命令，不实际调用 npm。
+  --dry-run         只打印将执行的 npm 命令，不实际调用 npm，也不读取版本号。
   --help, -h        显示本帮助。
 
 说明：
@@ -232,6 +234,9 @@ function upgradeHelpText() {
     若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。
   - 在项目外也可用；不修改任何项目文件。
   - 按 npm 的退出码返回；npm 不在 PATH 或执行失败时打印原因与下一步。
+  - 真实升级成功后执行 npm root -g，读取 @trail-workflow/trail/package.json 的 version，
+    打印实际版本号；--dry-run 和升级失败不读取版本号。
+  - 升级成功但版本号读取失败时仍退出 0，提示「未能读取当前安装版本，可运行 trail --version 确认」。
   - 升级全局 CLI 不会自动刷新项目；刷新项目请在项目内运行 trail update。
 `;
 }
@@ -287,6 +292,44 @@ function findNpmOnPathWin() {
   return null;
 }
 
+function runNpmSync(npmOnPathWin, args, opts = {}) {
+  if (process.platform === 'win32') {
+    if (!npmOnPathWin) return null;
+    // Windows 的 npm 是 .cmd shim：先在 PATH 里确认存在，再由 cmd.exe 按 basename 经 PATH 调用。
+    // 不把 npm 的完整路径交给 /c（路径含空格会被拆开），也不拼 shell 字符串；
+    // 调用方只传固定参数与已按白名单校验的 tag，参数不经过 shell 字符串插值。
+    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+    return spawnSync(comspec, ['/d', '/s', '/c', path.basename(npmOnPathWin), ...args], {
+      stdio: opts.capture ? ['ignore', 'pipe', 'ignore'] : 'inherit',
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: false,
+      timeout: opts.timeout,
+    });
+  }
+  return spawnSync('npm', args, {
+    stdio: opts.capture ? ['ignore', 'pipe', 'ignore'] : 'inherit',
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: false,
+    timeout: opts.timeout,
+  });
+}
+
+function readInstalledGlobalVersion(npmOnPathWin) {
+  const rootResult = runNpmSync(npmOnPathWin, ['root', '-g'], { capture: true, timeout: 15000 });
+  if (!rootResult || rootResult.error || rootResult.status !== 0) return null;
+  const globalRoot = String(rootResult.stdout || '').trim();
+  if (!globalRoot) return null;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(globalRoot, '@trail-workflow', 'trail', 'package.json'), 'utf8'));
+    const version = pkg && typeof pkg.version === 'string' ? pkg.version.trim() : '';
+    return version || null;
+  } catch {
+    return null;
+  }
+}
+
 function cmdUpgrade(rest) {
   let parsed;
   try {
@@ -320,26 +363,13 @@ function cmdUpgrade(rest) {
     return 0;
   }
   const npmArgs = ['install', '-g', spec];
-  let result;
-  if (process.platform === 'win32') {
-    // Windows 的 npm 是 .cmd shim：先在 PATH 里确认存在，再由 cmd.exe 按 basename 经 PATH 调用。
-    // 不把 npm 的完整路径交给 /c（路径含空格会被拆开），也不拼 shell 字符串；
-    // tag 已按白名单校验且不以连字符开头，参数不经过 shell 字符串插值。
-    const npmOnPath = findNpmOnPathWin();
-    if (!npmOnPath) {
-      console.error(`✗ 找不到 npm：在 PATH 中没有找到 npm.cmd，无法升级全局 CLI（${spec}）。`);
-      console.error('  下一步：确认已安装 Node.js（自带 npm），检查 PATH 后重试；未修改任何项目文件。');
-      return 1;
-    }
-    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
-    result = spawnSync(comspec, ['/d', '/s', '/c', path.basename(npmOnPath), ...npmArgs], {
-      stdio: 'inherit',
-      shell: false,
-      windowsHide: false,
-    });
-  } else {
-    result = spawnSync('npm', npmArgs, { stdio: 'inherit', shell: false, windowsHide: false });
+  const npmOnPathWin = process.platform === 'win32' ? findNpmOnPathWin() : null;
+  if (process.platform === 'win32' && !npmOnPathWin) {
+    console.error(`✗ 找不到 npm：在 PATH 中没有找到 npm.cmd，无法升级全局 CLI（${spec}）。`);
+    console.error('  下一步：确认已安装 Node.js（自带 npm），检查 PATH 后重试；未修改任何项目文件。');
+    return 1;
   }
+  const result = runNpmSync(npmOnPathWin, npmArgs);
   if (result.error) {
     const reason =
       result.error.code === 'ENOENT'
@@ -350,7 +380,9 @@ function cmdUpgrade(rest) {
     return 1;
   }
   if (result.status === 0) {
-    console.log(`✓ 已更新全局 CLI：${spec}`);
+    const installedVersion = readInstalledGlobalVersion(npmOnPathWin);
+    console.log(`✓ 已更新全局 CLI：${spec}${installedVersion ? `（版本 ${installedVersion}）` : ''}`);
+    if (!installedVersion) console.log('  未能读取当前安装版本，可运行 trail --version 确认');
     console.log('  这是 npm 全局安装；不改当前项目文件。项目模板用 trail update 刷新。');
     return 0;
   }

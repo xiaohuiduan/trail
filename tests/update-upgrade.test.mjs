@@ -144,20 +144,45 @@ function envWithPath(binDir, extra = {}, { replace = false } = {}) {
   return { ...env, ...extra };
 }
 
-/** 伪造 npm：POSIX 写可执行 sh 包装，Windows 写 npm.cmd 批处理，统一由 Node 脚本记录参数。 */
+/** 伪造 npm：POSIX 写可执行 sh 包装，Windows 写 npm.cmd 批处理，统一由 Node 脚本记录参数。
+ *  npm 目录带空格、模拟全局目录带中文和空格，用来锁住路径传递。
+ *  install -g 成功时把包写进模拟全局目录；root -g 输出该目录，可用 FAKE_NPM_ROOT_FAIL 模拟查询失败。 */
 function makeFakeNpm() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-fake-npm-'));
-  const logFile = path.join(dir, 'calls.ndjson');
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-fake-npm-'));
+  const dir = path.join(baseDir, 'npm dir');
+  fs.mkdirSync(dir);
+  const globalRoot = path.join(baseDir, '全局 包目录');
+  const logFile = path.join(baseDir, 'calls.ndjson');
   const script = path.join(dir, 'fake-npm.cjs');
   fs.writeFileSync(
     script,
     [
       "const fs = require('node:fs');",
+      "const path = require('node:path');",
       'const args = process.argv.slice(2);',
       "if (process.env.FAKE_NPM_LOG) fs.appendFileSync(process.env.FAKE_NPM_LOG, JSON.stringify(args) + '\\n');",
+      "if (args[0] === 'root') {",
+      "  if (process.env.FAKE_NPM_ROOT_FAIL === '1') {",
+      "    process.stderr.write('FAKE-NPM-ROOT-FAILED\\n');",
+      '    process.exit(5);',
+      '  }',
+      "  process.stdout.write(process.env.FAKE_NPM_GLOBAL_ROOT + '\\n');",
+      '  process.exit(0);',
+      '}',
       "process.stdout.write('FAKE-NPM-ARGS ' + args.join(' ') + '\\n');",
       "if (process.env.FAKE_NPM_STDERR) process.stderr.write(process.env.FAKE_NPM_STDERR);",
-      "process.exit(Number(process.env.FAKE_NPM_EXIT || 0));",
+      "const exitCode = Number(process.env.FAKE_NPM_EXIT || 0);",
+      "if (args[0] === 'install' && exitCode === 0) {",
+      "  const mode = process.env.FAKE_NPM_PACKAGE_MODE || 'normal';",
+      "  if (mode !== 'missing') {",
+      '    const pkgDir = path.join(process.env.FAKE_NPM_GLOBAL_ROOT, "@trail-workflow", "trail");',
+      '    fs.mkdirSync(pkgDir, { recursive: true });',
+      "    const version = mode === 'empty' ? '' : (process.env.FAKE_NPM_INSTALL_VERSION || '9.8.7');",
+      "    const content = mode === 'bad-json' ? '{not json' : JSON.stringify({ name: '@trail-workflow/trail', version });",
+      "    fs.writeFileSync(path.join(pkgDir, 'package.json'), content, 'utf8');",
+      '  }',
+      '}',
+      'process.exit(exitCode);',
       '',
     ].join('\n'),
     'utf8',
@@ -170,11 +195,12 @@ function makeFakeNpm() {
     fs.writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, 'utf8');
     fs.chmodSync(sh, 0o755);
   }
-  return {
+  const fake = {
     dir,
+    globalRoot,
     logFile,
     env(extra = {}) {
-      return envWithPath(dir, { FAKE_NPM_LOG: logFile, ...extra });
+      return envWithPath(dir, { FAKE_NPM_LOG: logFile, FAKE_NPM_GLOBAL_ROOT: globalRoot, ...extra });
     },
     calls() {
       if (!fs.existsSync(logFile)) return [];
@@ -184,17 +210,27 @@ function makeFakeNpm() {
         .filter(Boolean)
         .map((line) => JSON.parse(line));
     },
+    installCalls() {
+      return fake.calls().filter((args) => args[0] === 'install');
+    },
+    rootCalls() {
+      return fake.calls().filter((args) => args[0] === 'root');
+    },
+    reset() {
+      fs.rmSync(logFile, { force: true });
+    },
     cleanup() {
-      cleanup(dir);
+      cleanup(baseDir);
     },
   };
+  return fake;
 }
 
 function makeEmptyDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'trail-empty-bin-'));
 }
 
-test('AC-1/AC-2 trail upgrade --dry-run/--tag 打印命令且不调用 npm，非法 tag 被拒', () => {
+test('AC-1/AC-2/AC-3 trail upgrade --dry-run/--tag 打印命令且不调用 npm，非法 tag 被拒', () => {
   const fake = makeFakeNpm();
   const outside = makeEmptyDir();
   try {
@@ -205,6 +241,7 @@ test('AC-1/AC-2 trail upgrade --dry-run/--tag 打印命令且不调用 npm，非
     assert.match(r.stdout, /--dry-run/);
 
     // 项目外即可使用；dry-run 不调用 npm、不写任何文件、退出 0。
+    const outsideBefore = snapshot(outside);
     for (const args of [
       ['--dry-run'],
       ['--dry-run', '--tag', 'beta'],
@@ -221,7 +258,14 @@ test('AC-1/AC-2 trail upgrade --dry-run/--tag 打印命令且不调用 npm，非
     assert.ok(dryOutputs[0].includes('npm install -g @trail-workflow/trail@latest'), dryOutputs[0]);
     assert.ok(dryOutputs[1].includes('npm install -g @trail-workflow/trail@beta'), dryOutputs[1]);
     assert.ok(dryOutputs[2].includes('npm install -g @trail-workflow/trail@1.2.3'), dryOutputs[2]);
+    for (const out of dryOutputs) {
+      assert.ok(!out.includes('（版本'), `dry-run 不应打印版本号：\n${out}`);
+      assert.ok(!out.includes('未能读取当前安装版本'), `dry-run 不应读取版本：\n${out}`);
+    }
+    assert.deepEqual(snapshot(outside), outsideBefore, 'dry-run 不应修改任何文件');
+    assert.equal(fs.existsSync(fake.globalRoot), false, 'dry-run 不应调用 npm 写入模拟全局包');
     assert.equal(fake.calls().length, 0, 'dry-run 不应调用 npm');
+    assert.equal(fake.rootCalls().length, 0, 'dry-run 不应查询 npm 全局目录');
 
     // 非法 tag 拒绝且不调用 npm，退出 2。
     for (const args of [
@@ -258,7 +302,7 @@ test('AC-1/AC-2 trail upgrade --dry-run/--tag 打印命令且不调用 npm，非
   }
 });
 
-test('AC-1/AC-2 trail upgrade 实际执行：传参、透传 npm 退出码、失败提示', () => {
+test('AC-1/AC-2/AC-3 trail upgrade 实际执行：传参、打印实际版本、透传 npm 退出码、失败提示', () => {
   const fake = makeFakeNpm();
   const outside = makeEmptyDir();
   try {
@@ -269,30 +313,92 @@ test('AC-1/AC-2 trail upgrade 实际执行：传参、透传 npm 退出码、失
     ]) {
       const r = runUpgrade(args, { cwd: outside, env: fake.env() });
       assert.equal(r.status, 0, `${args.join(' ')}\n${r.stdout}\n${r.stderr}`);
-      assert.match(r.stdout, /已更新全局 CLI/);
+      assert.ok(
+        r.stdout.includes(`✓ 已更新全局 CLI：@trail-workflow/trail@${expectedTag}（版本 9.8.7）`),
+        `应打印对应的安装目标与实际版本号：\n${r.stdout}`,
+      );
+      assert.ok(r.stdout.includes('这是 npm 全局安装'), `应保留第二行 npm 全局安装说明：\n${r.stdout}`);
+      assert.ok(!r.stdout.includes(`（版本 ${expectedTag}）`), `不能把 tag 当作版本号：\n${r.stdout}`);
+      assert.ok(!r.stdout.includes(`（版本 @${expectedTag}）`), `不能把发行标签当作版本号：\n${r.stdout}`);
+      assert.ok(!r.stdout.includes('未能读取当前安装版本'), `读取成功时不应出现读取失败提示：\n${r.stdout}`);
       assert.match(r.stdout, /npm 全局安装/);
     }
-    assert.deepEqual(fake.calls(), [
+    assert.deepEqual(fake.installCalls(), [
       ['install', '-g', '@trail-workflow/trail@latest'],
       ['install', '-g', '@trail-workflow/trail@beta'],
       ['install', '-g', '@trail-workflow/trail@1.2.3'],
     ]);
+    assert.deepEqual(fake.rootCalls(), [
+      ['root', '-g'],
+      ['root', '-g'],
+      ['root', '-g'],
+    ]);
 
     // 按 npm 退出码返回，并给出失败原因与下一步；不改项目文件。
+    fake.reset();
     const before = fs.readdirSync(outside).sort();
     let r = runUpgrade([], { cwd: outside, env: fake.env({ FAKE_NPM_EXIT: '7', FAKE_NPM_STDERR: 'npm ERR! denied\n' }) });
     assert.equal(r.status, 7, r.stdout + r.stderr);
     assert.match(r.stderr, /npm 全局安装失败/);
     assert.match(r.stderr, /退出码 7/);
     assert.match(r.stderr, /检查 npm、PATH、全局安装权限与网络/);
+    assert.ok(!r.stdout.includes('（版本'), `升级失败不应打印版本号：\n${r.stdout}`);
+    assert.ok(!r.stdout.includes('未能读取当前安装版本'), `升级失败不应读取版本：\n${r.stdout}`);
+    assert.deepEqual(fake.calls(), [['install', '-g', '@trail-workflow/trail@latest']], '安装失败后不应再查询 npm 全局目录');
     assert.deepEqual(fs.readdirSync(outside).sort(), before);
 
-    // 真实升级失败不留下任何新文件。
-    const beforeCalls = fake.calls().length;
+    // 模拟全局目录里已有旧版本；升级失败不读取它冒充新版本，也不留下任何新文件。
+    fake.reset();
+    const pkgFile = path.join(fake.globalRoot, '@trail-workflow', 'trail', 'package.json');
+    const beforePackage = fs.readFileSync(pkgFile, 'utf8');
     r = runUpgrade(['--tag', 'beta'], { cwd: outside, env: fake.env({ FAKE_NPM_EXIT: '3' }) });
     assert.equal(r.status, 3);
-    assert.equal(fake.calls().length, beforeCalls + 1);
-    assert.deepEqual(fake.calls().at(-1), ['install', '-g', '@trail-workflow/trail@beta']);
+    assert.match(r.stderr, /npm 全局安装失败/);
+    assert.ok(!r.stdout.includes('（版本'), `升级失败不应打印版本号：\n${r.stdout}`);
+    assert.ok(!r.stdout.includes('9.8.7'), `升级失败不应显示旧版本：\n${r.stdout}`);
+    assert.deepEqual(fake.calls(), [['install', '-g', '@trail-workflow/trail@beta']]);
+    assert.equal(fake.rootCalls().length, 0, '升级失败不应调用 npm root -g');
+    assert.equal(fs.readFileSync(pkgFile, 'utf8'), beforePackage, '升级失败不应改动已有全局包');
+  } finally {
+    fake.cleanup();
+    cleanup(outside);
+  }
+});
+
+test('AC-2 升级成功但版本读取失败：退出 0、保留成功提示并提示 trail --version 确认，不打印猜测版本', () => {
+  const fake = makeFakeNpm();
+  const outside = makeEmptyDir();
+  const hint = '未能读取当前安装版本，可运行 trail --version 确认';
+  try {
+    const cases = [
+      { name: '缺少 package.json', env: { FAKE_NPM_PACKAGE_MODE: 'missing' } },
+      { name: '版本号为空', env: { FAKE_NPM_PACKAGE_MODE: 'empty' } },
+      { name: 'package.json 损坏', env: { FAKE_NPM_PACKAGE_MODE: 'bad-json' } },
+      { name: 'npm root -g 查询失败', env: { FAKE_NPM_ROOT_FAIL: '1' } },
+    ];
+    for (const [i, c] of cases.entries()) {
+      fake.reset();
+      const root = path.join(fake.dir, `失败 场景 ${i}`);
+      const before = snapshot(outside);
+      const r = runUpgrade(['--tag', 'beta'], {
+        cwd: outside,
+        env: fake.env({ ...c.env, FAKE_NPM_GLOBAL_ROOT: root }),
+      });
+      assert.equal(r.status, 0, `${c.name}\n${r.stdout}\n${r.stderr}`);
+      assert.match(
+        r.stdout,
+        /^✓ 已更新全局 CLI：@trail-workflow\/trail@beta$/m,
+        `${c.name} 应保留不带猜测版本号的成功提示：\n${r.stdout}`,
+      );
+      assert.ok(r.stdout.includes('这是 npm 全局安装'), `${c.name} 应保留第二行 npm 全局安装说明：\n${r.stdout}`);
+      assert.ok(r.stdout.includes(hint), `${c.name} 应提示无法读取版本：\n${r.stdout}`);
+      assert.ok(!r.stdout.includes('（版本'), `${c.name} 不应打印任何猜测版本号：\n${r.stdout}`);
+      assert.ok(!r.stdout.includes('9.8.7'), `${c.name} 不应打印模拟全局包里的版本：\n${r.stdout}`);
+      assert.equal(r.stderr, '', `${c.name} 读取失败不应把升级成功改写成错误输出：\n${r.stderr}`);
+      assert.deepEqual(fake.installCalls(), [['install', '-g', '@trail-workflow/trail@beta']], `${c.name} 应仍只安装一次`);
+      assert.deepEqual(fake.rootCalls(), [['root', '-g']], `${c.name} 应查询 npm 全局目录一次`);
+      assert.deepEqual(snapshot(outside), before, `${c.name} 不应修改项目外目录`);
+    }
   } finally {
     fake.cleanup();
     cleanup(outside);
@@ -1149,7 +1255,20 @@ test('AC-4/AC-5 返工 Major 3：--no-hooks 项目不补装被跳过的扩展/�
 
 test('AC-7 帮助、README 与 AGENTS 说明一致', () => {
   const binHelp = runNode([BIN, '--help']).stdout;
-  for (const phrase of ['trail upgrade', 'trail update', '--tag', '--dry-run', '--allow-downgrade', '--force', '--skip-all', '--create-new', 'npm 全局安装']) {
+  for (const phrase of [
+    'trail upgrade',
+    'trail update',
+    '--tag',
+    '--dry-run',
+    '--allow-downgrade',
+    '--force',
+    '--skip-all',
+    '--create-new',
+    'npm 全局安装',
+    '实际版本号',
+    '未能读取当前安装版本',
+    'trail --version',
+  ]) {
     assert.ok(binHelp.includes(phrase), `bin --help 缺少：${phrase}`);
   }
   const upHelp = runUpgrade(['--help']).stdout;
@@ -1157,6 +1276,12 @@ test('AC-7 帮助、README 与 AGENTS 说明一致', () => {
   assert.match(upHelp, /@trail-workflow\/trail@latest/);
   assert.match(upHelp, /只允许字母、数字、点、连字符和下划线|\[A-Za-z0-9\._-\]/);
   assert.match(upHelp, /不调用 npm|不实际调用 npm/);
+  assert.match(upHelp, /实际版本号/);
+  assert.match(upHelp, /未能读取当前安装版本，可运行 trail --version 确认/);
+  assert.match(upHelp, /--dry-run[^\n]*不读取版本号/);
+  assert.match(upHelp, /真实升级成功后执行 npm root -g/);
+  assert.match(upHelp, /打印实际版本号；--dry-run 和升级失败不读取版本号/);
+  assert.match(upHelp, /升级成功但版本号读取失败时仍退出 0/);
   const upHelp2 = runUpgrade(['-h']).stdout;
   assert.equal(upHelp2, upHelp);
 
@@ -1193,6 +1318,10 @@ test('AC-7 帮助、README 与 AGENTS 说明一致', () => {
     '交互',
     'trail init',
     'npm 全局安装',
+    '实际版本号',
+    '未能读取当前安装版本',
+    'trail --version',
+    '不读取版本号',
   ]) {
     assert.ok(readme.includes(phrase), `README 缺少更新说明：${phrase}`);
   }
@@ -1201,6 +1330,7 @@ test('AC-7 帮助、README 与 AGENTS 说明一致', () => {
   assert.match(readme, /\| `trail update \[--dry-run\]/);
   assert.match(readme, /计划成功[^\n]*退出码 0|计划成功的 `--dry-run`/);
   assert.match(readme, /参数错误仍退出 2/);
+  assert.match(readme, /✓ 已更新全局 CLI：@trail-workflow\/trail@latest（版本 1\.2\.3）/);
 
   const agents = read(KIT, 'AGENTS.md');
   assert.ok(agents.includes('trail upgrade'), 'AGENTS.md 应说明 trail upgrade');
