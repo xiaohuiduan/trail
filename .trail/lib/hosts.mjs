@@ -252,11 +252,11 @@ export function normalizeHostList(input) {
 
 /**
  * 计算本次安装的宿主集合（追加式）。
- * - manifestHosts 为 null：尚无 manifest（首次安装）
+ * - manifestHosts 为 null：尚无 manifest（首次安装），基础集合为空，不回落默认宿主
  * - manifestHosts 为 undefined：旧 manifest 没有 hosts 字段，按 [dsh, zcode] 兼容
  * - 否则为已记录的宿主数组
- * 首次且未显式指定 → [dsh, zcode]；首次且显式指定 → 只装显式宿主；
- * 已安装时显式宿主只追加不删除；未显式指定时保持已装集合。
+ * 首次安装只装显式指定的宿主（未显式指定由调用方报错）；已安装时显式宿主只追加不删除；
+ * 未显式指定时保持已装集合（旧清单无 hosts 字段时保持 dsh + zcode 兼容）。
  */
 export function resolveInstalledHosts(manifestHosts, explicitHosts = []) {
   const explicit = normalizeHostList(explicitHosts || []);
@@ -265,7 +265,7 @@ export function resolveInstalledHosts(manifestHosts, explicitHosts = []) {
   else if (manifestHosts === undefined) base = ['dsh', 'zcode'];
   else if (Array.isArray(manifestHosts)) base = normalizeHostList(manifestHosts);
   else fail('安装清单的 hosts 字段不是数组；请修复 .trail/.install-manifest.json 或删除后重装。');
-  if (explicit.length === 0) return base.length ? base : ['dsh', 'zcode'];
+  if (explicit.length === 0) return base;
   const out = [...base];
   for (const id of explicit) if (!out.includes(id)) out.push(id);
   return out;

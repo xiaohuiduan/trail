@@ -219,7 +219,11 @@ export function helpText() {
   trail next 只读，不用 state.next 路由（它只是人读备注）；trail-resume 只读复述，不自动推进。需要上次任务上下文且本轮没有续接卡（当前宿主无输出 hook，或卡片被截断）时才运行 trail resume；没有东西可读时不重复读。
 
 宿主与自动 hook（12 个：${listHostIds().join(' / ')}）：
-  trail init --host <id> 可重复或逗号分隔（支持别名）；首次安装未指定 = dsh + zcode；已安装宿主追加不删除；--no-hooks 跳过全部自动 hook。
+  trail init --<宿主> 用规范开关选择一个或多个宿主（可任意组合）：${listHostIds().map((id) => `--${id}`).join(' / ')}；
+  没有默认宿主：首次安装必须给至少一个开关（交互终端可弹选择框，首次全部不勾选），非交互或 --dry-run 没给会报错退出 2；
+  已安装宿主追加不删除；不接受 --host <id>、宿主别名开关或位置参数；--no-hooks 跳过全部自动 hook；
+  --zcode（含 --dsh --zcode）仍自动合并目标已有的非 Trail ZCode hooks，只给 --dsh 而不给 --zcode 时跳过 ZCode hooks；
+  --check 只读检查、不要求宿主开关；--uninstall / --update 不属于 trail init（分别用 trail uninstall / trail update，与 init 同用退出 2 且不写文件）。
   JSON 事件型：Claude Code / Codex / Trae / CodeBuddy / Qoder（SessionStart + UserPromptSubmit）、MiniMax Code（仅 SessionStart）；
   扩展/插件型：Pi / OMP（before_agent_start）、OpenCode V2（context）；DSH / Kimi Code 无项目级 hook；ZCode 保持现有 .zcode hooks。
   信任/启用步骤与各宿主未实测范围见 README；安装器不改用户主目录配置。

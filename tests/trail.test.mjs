@@ -62,7 +62,7 @@ test('安装、doctor、CLI 入口与幂等重装', () => {
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /10 个技能/);
     assert.doesNotMatch(r.stdout, /[89] 个技能/);
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /受管文件：\d+ 个/);
     for (const rel of [
@@ -145,7 +145,7 @@ test('安装、doctor、CLI 入口与幂等重装', () => {
     // 提交后重装应当零差异
     git(repo, ['add', '-A']);
     git(repo, ['commit', '-m', 'chore: install trail']);
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /复制 0 · 升级 0 · 覆盖 0/);
     assert.equal(git(repo, ['status', '--porcelain']).stdout.trim(), '', '重装不应弄脏工作区');
@@ -164,7 +164,7 @@ test('安装、doctor、CLI 入口与幂等重装', () => {
 test('voice-examples 作为用户文件安装：首次创建，改过仍保留', () => {
   const repo = makeRepo();
   try {
-    let r = runInstall(repo);
+    let r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(exists(repo, '.trail/voice-examples.md'), true);
     assert.equal(
@@ -176,7 +176,7 @@ test('voice-examples 作为用户文件安装：首次创建，改过仍保留',
     write(repo, '.trail/voice-examples.md', '# 我的例子\n\n只留我自己的写法。\n');
     git(repo, ['add', '-A']);
     git(repo, ['commit', '-m', 'chore: install trail']);
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /\.trail\/voice-examples\.md：保留/);
     assert.equal(read(repo, '.trail/voice-examples.md'), '# 我的例子\n\n只留我自己的写法。\n');
@@ -242,7 +242,7 @@ test('init 不再识别 package.json：五种脚本仍生成空 checks；已有 
     );
     git(repo, ['add', 'package.json']);
     git(repo, ['commit', '-m', 'chore: add all scripts']);
-    let r = runInstall(repo);
+    let r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stderr);
     const cfg = JSON.parse(read(repo, '.trail/config.json'));
     assert.deepEqual(cfg.checks, [], '含五种脚本的 package.json 也不应被识别');
@@ -263,7 +263,7 @@ test('init 不再识别 package.json：五种脚本仍生成空 checks；已有 
 test('改名：finish 未注册、checkpoint 只接受 finish 阶段；help/resume/hook 用新名', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const id = prepareApprovedStandard(repo);
     let r = runTrail(repo, ['finish', id], { allowFail: true });
     assert.equal(r.status, 2);
@@ -301,7 +301,7 @@ test('改名：finish 未注册、checkpoint 只接受 finish 阶段；help/resu
 test('ZCode 三个子代理定义：安装齐全、doctor 核对、缺失时警告', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     for (const name of ['trail-builder', 'trail-checker', 'trail-reviewer']) {
       const text = read(repo, `.zcode/agents/${name}.md`);
       assert.match(text, new RegExp(`^---\\r?\\nname: ${name}\\r?\\n`));
@@ -325,7 +325,7 @@ test('ZCode 三个子代理定义：安装齐全、doctor 核对、缺失时警�
 test('Standard 全流程：brief → approve → verify → check → close → resume / recall', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'add-tag-filter', '--title', '给随手记加按标签筛选']);
     assert.equal(r.status, 0, r.stderr);
     const id = activeTaskId(repo);
@@ -449,7 +449,7 @@ test('Standard 全流程：brief → approve → verify → check → close → 
 test('四道硬门：未批准 / 缺 AC / 证据过期 / 记录占位 都会被拒绝；--force 留痕', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     runTrail(repo, ['new', 'gate-demo', '--title', '硬门演示']);
     const id = activeTaskId(repo);
     writeBrief(repo, id);
@@ -548,7 +548,7 @@ test('四道硬门：未批准 / 缺 AC / 证据过期 / 记录占位 都会被�
 test('指纹覆盖 .trail 运行时与模板；任务记录与知识文档不使 codeFingerprint 过期', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     runTrail(repo, ['new', 'fingerprint-demo', '--title', '指纹边界']);
     const id = activeTaskId(repo);
     writeBrief(repo, id);
@@ -628,7 +628,7 @@ test('指纹覆盖 .trail 运行时与模板；任务记录与知识文档不使
 test('Quick 通道：journal + 单 commit、无任务卷宗；缺 --verify 被拒', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     write(repo, 'src/app.js', 'const answer = 42;\n');
     let r = runTrail(repo, [
       'close', '--quick',
@@ -673,7 +673,7 @@ test('Quick 通道：journal + 单 commit、无任务卷宗；缺 --verify 被�
 test('Deep 档：design.md + plan.md 缺一不可；归档保留全部产物', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'deep-demo', '--title', '深改演示', '--tier', 'deep']);
     assert.equal(r.status, 0, r.stderr);
     const id = activeTaskId(repo);
@@ -725,7 +725,7 @@ test('Deep 档：design.md + plan.md 缺一不可；归档保留全部产物', (
 test('ZCode 钩子与 resume：有活跃时 SessionStart 带入决策/坑/证据状态；归档后只给短空闲卡；UserPromptSubmit 只在有活跃任务时输出面包屑', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     assert.equal(hook(repo, 'SessionStart'), '');
     assert.equal(hook(repo, 'UserPromptSubmit'), '');
 
@@ -824,7 +824,7 @@ test('B2/B3 面包屑带动作、截断原因与人读备注；无活跃时钩�
   const repo = makeRepo();
   const repo2 = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     assert.equal(hook(repo, 'SessionStart'), '', '无历史时 SessionStart 应静默');
     assert.equal(hook(repo, 'UserPromptSubmit'), '');
     const id = prepareApprovedStandard(repo);
@@ -857,7 +857,7 @@ test('B2/B3 面包屑带动作、截断原因与人读备注；无活跃时钩�
     assert.match(crumb, /建议：trail-build（无需人）/);
 
     // 只有 Quick journal、没有归档任务的历史：SessionStart 短空闲卡指向完整 resume，不带 journal 正文。
-    installRepo(repo2);
+    installRepo(repo2, { extra: ['--dsh', '--zcode'] });
     r = runTrail(repo2, ['close', '--quick', '--title', '快手修复LONG-TITLE', '--why', '小修', '--what', '改了一行', '--verify', '命令通过', '--no-commit']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const quickHook = JSON.parse(hook(repo2, 'SessionStart')).hookSpecificOutput.additionalContext;
@@ -879,7 +879,7 @@ test('安装器边界：dry-run、保留 AGENTS、hooks 冲突默认跳过/显�
   // dry-run 不写文件
   const fresh = makeRepo();
   try {
-    let r = runInstall(fresh, ['--dry-run']);
+    let r = runInstall(fresh, ['--dsh', '--zcode', '--dry-run']);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /dry-run/);
     assert.equal(exists(fresh, '.trail/trail.mjs'), false);
@@ -892,7 +892,7 @@ test('安装器边界：dry-run、保留 AGENTS、hooks 冲突默认跳过/显�
   // --no-zcode-hooks：不写 .zcode/config.json
   const noHooks = makeRepo();
   try {
-    const r = runInstall(noHooks, ['--no-zcode-hooks']);
+    const r = runInstall(noHooks, ['--dsh', '--zcode', '--no-zcode-hooks']);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /ZCode hooks：disabled/);
     assert.equal(exists(noHooks, '.zcode/config.json'), false);
@@ -922,10 +922,10 @@ test('安装器边界：dry-run、保留 AGENTS、hooks 冲突默认跳过/显�
         2,
       )}\n`,
     );
-    // 已有别的 hooks：默认跳过、不覆盖、不合并
-    let r = runInstall(repo);
+    // 已有别的 hooks：只给 --dsh（没给 --zcode）时默认跳过、不覆盖、不合并（隐式 --no-zcode-hooks）
+    let r = runInstall(repo, ['--dsh']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.match(r.stdout, /skipped-conflict/);
+    assert.match(r.stdout, /ZCode hooks：not-installed/);
     let zc = JSON.parse(read(repo, '.zcode/config.json'));
     assert.equal(zc.customKey, 'keep');
     assert.equal(zc.hooks.enabled, false);
@@ -939,8 +939,8 @@ test('安装器边界：dry-run、保留 AGENTS、hooks 冲突默认跳过/显�
     const backups = fs.readdirSync(path.join(repo, '.trail', '.backups'));
     assert.ok(backups.some((f) => f.startsWith('AGENTS.md')), `AGENTS backup missing: ${backups.join(',')}`);
 
-    // 显式 --with-zcode-hooks：合并 hooks，保留原有配置并备份
-    r = runInstall(repo, ['--with-zcode-hooks']);
+    // 规范 --zcode（含 --dsh --zcode）恢复旧行为：自动合并 hooks，保留原有配置并备份
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /merged/);
     zc = JSON.parse(read(repo, '.zcode/config.json'));
@@ -954,6 +954,20 @@ test('安装器边界：dry-run、保留 AGENTS、hooks 冲突默认跳过/显�
     const backups2 = fs.readdirSync(path.join(repo, '.trail', '.backups'));
     assert.ok(backups2.some((f) => f.startsWith('.zcode__config.json')), `zcode config backup missing: ${backups2.join(',')}`);
 
+    // 显式 --no-zcode-hooks 仍压过自动合并：不写 hooks、不改写已有配置。
+    const noZcodeHooks = makeRepo();
+    try {
+      write(noZcodeHooks, '.zcode/config.json', `${JSON.stringify({ hooks: { enabled: false, events: { Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }] } } }, null, 2)}\n`);
+      const beforeNoHooks = read(noZcodeHooks, '.zcode/config.json');
+      const nr = runInstall(noZcodeHooks, ['--dsh', '--zcode', '--no-zcode-hooks']);
+      assert.equal(nr.status, 0, nr.stdout + nr.stderr);
+      assert.match(nr.stdout, /ZCode hooks：disabled/);
+      assert.equal(read(noZcodeHooks, '.zcode/config.json'), beforeNoHooks);
+      assert.equal(JSON.parse(read(noZcodeHooks, '.trail/.install-manifest.json')).zcodeHooks, false);
+    } finally {
+      cleanup(noZcodeHooks);
+    }
+
     // 提交后 --check 通过
     git(repo, ['add', '-A']);
     git(repo, ['commit', '-m', 'chore: install trail']);
@@ -962,14 +976,14 @@ test('安装器边界：dry-run、保留 AGENTS、hooks 冲突默认跳过/显�
 
     // 用户改了受管文件：默认重装不覆盖（冲突，退出 1）；--force 才覆盖
     append(repo, '.agents/skills/trail-think/SKILL.md', '\n<!-- my edit -->\n');
-    r = runInstall(repo, [], { allowFail: true });
+    r = runInstall(repo, ['--dsh', '--zcode'], { allowFail: true });
     assert.equal(r.status, 1);
     assert.match(r.stdout, /冲突 1/);
     assert.match(read(repo, '.agents/skills/trail-think/SKILL.md'), /my edit/);
     r = runInstall(repo, ['--check'], { allowFail: true });
     assert.equal(r.status, 1);
     assert.match(r.stdout, /不一致/);
-    r = runInstall(repo, ['--force']);
+    r = runInstall(repo, ['--dsh', '--zcode', '--force']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.doesNotMatch(read(repo, '.agents/skills/trail-think/SKILL.md'), /my edit/);
     r = runInstall(repo, ['--check']);
@@ -1003,7 +1017,7 @@ test('安装器边界：dry-run、保留 AGENTS、hooks 冲突默认跳过/显�
 test('Deep 评审门：必须有 review.md；未关闭 Major 阻断；pass-with-notes 可收尾', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     runTrail(repo, ['new', 'deep-review', '--title', '深评审演示', '--tier', 'deep']);
     const id = activeTaskId(repo);
     writeBrief(repo, id);
@@ -1097,7 +1111,7 @@ test('Standard 评审触发：文件数阈值、riskPatterns、config.review.mod
   const repo = makeRepo();
   const repo2 = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     runTrail(repo, ['new', 'std-threshold', '--title', '阈值评审']);
     const id = activeTaskId(repo);
     writeBrief(repo, id);
@@ -1132,7 +1146,7 @@ test('Standard 评审触发：文件数阈值、riskPatterns、config.review.mod
     assert.match(r.stdout, /评审要求：不需要/);
     assert.match(r.stdout, /config\.review\.mode=off/);
 
-    installRepo(repo2);
+    installRepo(repo2, { extra: ['--dsh', '--zcode'] });
     runTrail(repo2, ['new', 'std-risk', '--title', '风险评审']);
     const id2 = activeTaskId(repo2);
     writeBrief(repo2, id2);
@@ -1154,7 +1168,7 @@ test('Standard 评审触发：文件数阈值、riskPatterns、config.review.mod
 test('AC 证据格为空被拒；Standard fix 无 RED 只给警告', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     write(repo, 'dirty.txt', 'wip\n');
     runTrail(repo, ['new', 'evidence-demo', '--title', '证据检查', '--allow-dirty']);
     const id = activeTaskId(repo);
@@ -1191,7 +1205,7 @@ test('AC 证据格为空被拒；Standard fix 无 RED 只给警告', () => {
 test('verify --red：unexpected-pass 退出 1；记录 logSha256/tail；Deep fix 无 RED 拒绝、有 RED 通过', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     runTrail(repo, ['new', 'deep-fix', '--title', '深修演示', '--tier', 'deep']);
     const id = activeTaskId(repo);
     writeBrief(repo, id);
@@ -1240,7 +1254,7 @@ test('verify --red：unexpected-pass 退出 1；记录 logSha256/tail；Deep fix
 test('verify 失败快停：默认不跑后续检查并记 skipped；--all 跑全；--red 语义保持', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const id = prepareApprovedStandard(repo);
     const cfg = JSON.parse(read(repo, '.trail/config.json'));
     cfg.checks = [
@@ -1303,7 +1317,7 @@ test('脏工作区保护：默认拒绝、--worktree 独立工作树、--allow-d
   const repo = makeRepo();
   const dirtyRepo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     write(repo, 'dirty.txt', 'wip\n');
     let r = runTrail(repo, ['new', 'dirty-deny', '--title', '脏树守卫'], { allowFail: true });
     assert.equal(r.status, 1);
@@ -1320,7 +1334,7 @@ test('脏工作区保护：默认拒绝、--worktree 独立工作树、--allow-d
     // HEAD 未提交 .trail 时也要在建 worktree 前拒绝
     const repoNoCommit = makeRepo();
     try {
-      installRepo(repoNoCommit, { commit: false });
+      installRepo(repoNoCommit, { extra: ['--dsh', '--zcode'], commit: false });
       r = runTrail(repoNoCommit, ['new', 'wt-uncommitted', '--title', '未提交安装', '--worktree'], { allowFail: true });
       assert.equal(r.status, 1);
       assert.equal(fs.existsSync(path.join(repoNoCommit, '.trail', 'worktrees', 'wt-uncommitted')), false);
@@ -1356,7 +1370,7 @@ test('脏工作区保护：默认拒绝、--worktree 独立工作树、--allow-d
     const mainDid = activeTaskId(repo);
     assert.ok(mainDid.endsWith('-dirty-ok'));
     assert.match(read(repo, `.trail/tasks/${mainDid}/state.md`), /dirty_at_start: "dirty\.txt"/);
-    installRepo(dirtyRepo);
+    installRepo(dirtyRepo, { extra: ['--dsh', '--zcode'] });
     write(dirtyRepo, 'dirty.txt', 'wip\n');
     r = runTrail(dirtyRepo, ['new', 'dirty-ok', '--title', '允许脏树', '--allow-dirty']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -1371,7 +1385,7 @@ test('脏工作区保护：默认拒绝、--worktree 独立工作树、--allow-d
 
 const BIN = path.join(KIT, 'bin', 'trail.mjs');
 
-test('全局 trail 命令：版本/help、init --dsh、子目录转发、幂等、--init 别名', () => {
+test('全局 trail 命令：版本/help、init --dsh、子目录转发、幂等、拒绝 --init 入口别名', () => {
   const repo = makeRepo();
   const repo2 = makeRepo();
   try {
@@ -1419,10 +1433,14 @@ test('全局 trail 命令：版本/help、init --dsh、子目录转发、幂等�
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /复制 0 · 升级 0 · 覆盖 0/);
 
-    // 兼容 trellis 风格的 `trail --init dsh`
-    r = runNode([BIN, '--init', 'dsh', '--target', repo2], { cwd: repo2 });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.ok(exists(repo2, '.trail/trail.mjs'));
+    // 已删除的入口别名 `trail --init` 被拒绝，不写任何文件。
+    r = runNode([BIN, '--init', 'dsh', '--target', repo2], { cwd: repo2, allowFail: true });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /不再支持 trail --init/);
+    assert.equal(exists(repo2, '.trail'), false, 'trail --init 不应写任何文件');
+    r = runNode([BIN, '--init', '--dsh', '--target', repo2], { cwd: repo2, allowFail: true });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.equal(exists(repo2, '.trail'), false, 'trail --init --dsh 不应写任何文件');
   } finally {
     cleanup(repo);
     cleanup(repo2);
@@ -1698,7 +1716,7 @@ test('init --zcode --no-import-trellis：写 ZCode hooks、不导入、清理 Tr
 test('提交开关：--no-commit 归档不提交；config.commit=false 默认不提交；--commit 覆盖且与 --no-commit 互斥', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const id = prepareApprovedStandard(repo);
     write(repo, 'src/app.js', 'const answer = 42;\n');
     let r = runTrail(repo, ['verify']);
@@ -1739,7 +1757,7 @@ test('提交开关：--no-commit 归档不提交；config.commit=false 默认不
   // config.commit=false 关闭默认提交；--commit 显式覆盖配置；Quick 同样走该开关。
   const repo2 = makeRepo();
   try {
-    installRepo(repo2);
+    installRepo(repo2, { extra: ['--dsh', '--zcode'] });
     const head0 = git(repo2, ['rev-parse', 'HEAD']).stdout.trim();
     const cfg = JSON.parse(read(repo2, '.trail/config.json'));
     cfg.commit = false;
@@ -1771,7 +1789,7 @@ test('提交开关：--no-commit 归档不提交；config.commit=false 默认不
 test('git commit 失败：记录已归档/journal 已写、HEAD 未变，移除 hook 后手动提交成功', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const id = prepareApprovedStandard(repo);
     write(repo, 'src/app.js', 'const answer = 42;\n');
     let r = runTrail(repo, ['verify']);
@@ -1958,7 +1976,7 @@ test('Trellis 导入询问解析：空串/肯定答案导入，n/no/否/0 不导
 test('recall 默认上限 30：.trail 命中超过 10 条时仍返回 knowledgePaths 文档', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const needle = 'RECALL-DEFAULT-NEEDLE';
     for (let i = 0; i < 4; i += 1) {
       const lines = Array.from({ length: 3 }, (_, j) => `row ${j + 5} ${needle}`).join('\n');
@@ -1982,7 +2000,7 @@ test('recall 标注 superseded_by 替代链与异常，达到 limit 时提示可
   let outsideDir = null;
   const symlinks = [];
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
 
     write(repo, 'docs/old.md', '---\nstatus: superseded\nsuperseded_by: docs/mid.md\n---\n\n# Old rule\nOLD-LINEAGE-NEEDLE\n');
     write(repo, 'docs/mid.md', '---\nsuperseded_by: docs/current.md\n---\nMID-LINEAGE-NEEDLE\n');

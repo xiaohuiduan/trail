@@ -105,7 +105,7 @@ function assertReadOnly(repo, fn, label) {
 
 /** Standard：已批准、已实现、Run 1 已通过、check 已写好回执、进入可判定阶段。 */
 function buildGreenStandard(repo) {
-  installRepo(repo);
+  installRepo(repo, { extra: ['--dsh', '--zcode'] });
   let r = runTrail(repo, ['new', 'scope-demo', '--title', '范围与检查绑定演示']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const id = activeTaskId(repo);
@@ -219,7 +219,7 @@ test('AC-1/AC-2 Standard：批准绑定 brief 范围，检查绑定最新证据�
 test('AC-1/AC-3 Deep：design/plan 纳入批准范围，审阅目标绑定范围+代码+最新证据 Run，变化后必须 scoped 复审', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'deep-binding', '--title', '深审阅目标绑定演示', '--tier', 'deep']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const id = activeTaskId(repo);
@@ -362,7 +362,7 @@ test('AC-1/AC-3 Deep：design/plan 纳入批准范围，审阅目标绑定范围
 test('AC-3 重批范围后即使重验并更新检查，旧评审目标仍失效，需重新出包与 scoped 复审', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'deep-scope-review', '--title', '范围变化后的复审', '--tier', 'deep']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const id = activeTaskId(repo);
@@ -427,7 +427,7 @@ test('AC-3 重批范围后即使重验并更新检查，旧评审目标仍失效
 test('AC-4 旧活动任务缺 approved_scope/回执：按未确认处理，读命令和 doctor 不修补，重批→重验→更新检查→重审后通过', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'legacy-active', '--title', '旧活动任务迁移', '--tier', 'deep']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const id = activeTaskId(repo);
@@ -543,7 +543,7 @@ test('AC-4 旧活动任务缺 approved_scope/回执：按未确认处理，读�
 test('AC-4 首次需要评审：条件不满足只报原因不写文件；自动出包只写骨架与目标、不代写回执；纯查询只读', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'deep-auto-prepare', '--title', '首次自动出包演示', '--tier', 'deep']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const id = activeTaskId(repo);
@@ -676,7 +676,7 @@ test('AC-4 缺/坏/多条回执与损坏证据按未确认处理，不沿用旧�
   // 已归档旧任务（缺 approved_scope、旧 evidence、旧 check/review 无回执）不被重新拦截。
   const archivedRepo = makeRepo();
   try {
-    installRepo(archivedRepo);
+    installRepo(archivedRepo, { extra: ['--dsh', '--zcode'] });
     const oldId = '2026-12-01-legacy-archived';
     const base = `.trail/archive/2026-12/${oldId}`;
     write(
@@ -712,7 +712,7 @@ test('AC-4 缺/坏/多条回执与损坏证据按未确认处理，不沿用旧�
 test('AC-4 Deep 评审缺/坏/多条回执与手改目标不通过；--force --reason 仍可留痕越过缺口', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'deep-malformed', '--title', '评审回执异常与强制留痕', '--tier', 'deep']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const id = activeTaskId(repo);
@@ -796,7 +796,7 @@ test('AC-4 Deep 评审缺/坏/多条回执与手改目标不通过；--force --r
 test('返工回归：Deep 评审 changes-required 后修复并更新证据/检查，旧目标失效的评审回 trail-review，重新出包并 scoped 复审后通过', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     let r = runTrail(repo, ['new', 'deep-rereview', '--title', '驳回后的复审路径', '--tier', 'deep']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const id = activeTaskId(repo);

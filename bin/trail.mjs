@@ -21,19 +21,25 @@ function helpText() {
 用法：trail <命令> [参数]
 
 初始化（全局命令）：
-  trail init [--host <id>[,<id>...]]... [dsh|zcode] [--dsh|--zcode] [--target <目录>]
+  trail init --<宿主> [--<宿主>]... [--target <目录>]
              [--import-trellis | --no-import-trellis] [--keep-trellis] [--bak-dir <目录>]
              [--no-hooks] [--dry-run] [--force] [--with-zcode-hooks | --no-zcode-hooks]
   trail init [--target <目录>] [选项]        # 交互终端里用方向键 + 空格选择宿主
       在目标项目安装 Trail；默认目标为当前 git 仓库根（或 --target）。
-      --host 选择宿主（可重复或逗号分隔，支持别名；首次未指定 = dsh + zcode；已安装宿主追加不删除，
-      完整宿主清单/自动 hook 信任步骤见 README 与 node install.mjs --help）。
-      没有用 --host / --dsh / --zcode 指定宿主，且 stdin 与 stdout 都是终端时，会显示 12 个宿主的
-      多选选择框：上下方向键移动，空格勾选/取消，回车确认，Ctrl+C 取消（退出码 130）。首次默认
-      勾选 dsh 与 zcode；已安装宿主保留；取消或输入结束（EOF）不写任何文件。非交互环境（管道、
-      CI、Agent 调用）不显示选择框、不等待输入，仍按默认 dsh + zcode 或 --host 参数安装；
-      --dry-run / --check / --uninstall / --update / --help 不进入选择框。
-      --keep-trellis 只控制不迁移旧 Trellis，仍会弹出选择框（除非用 --host / --dsh / --zcode 指定宿主）。
+      宿主开关（12 个规范 id，可任意组合）：--dsh --zcode --claude-code --codex --opencode --trae
+      --codebuddy --qoder --minimax --pi --omp --kimi。例如 trail init --dsh、trail init --codex、
+      trail init --dsh --codex。只装所选宿主的专属文件；已安装宿主追加不删除，没有默认宿主；
+      不接受 --host <id>、宿主别名开关（如 --claude、--mcode）或位置参数。
+      没有给宿主开关、且 stdin 与 stdout 都是终端时，会显示 12 个宿主的多选选择框：上下方向键移动，
+      空格勾选/取消，回车确认，Ctrl+C 或 Esc 取消（退出码 130）。首次全部不勾选、没有“默认”标记，
+      必须用空格勾选至少一个宿主；已安装宿主预选并保留（空格不能取消）；取消或输入结束（EOF）
+      不写任何文件。非交互环境（管道、CI、Agent 调用）或 --dry-run 没有给宿主开关时直接报错
+      并以退出码 2 结束（至少选择一个宿主并给出示例），不写任何文件；--dry-run / --check /
+      --help 不进入选择框。--uninstall / --update 不属于 trail init：卸载用 trail uninstall，
+      刷新受管文件用 trail update；与 init 同用会报参数错误并退出 2，不写任何文件。
+      --zcode（含 --dsh --zcode）仍自动合并目标已有的非 Trail ZCode hooks；只给 --dsh
+      而不给 --zcode 时跳过 ZCode hooks；也可用 --with-zcode-hooks / --no-zcode-hooks 显式指定。
+      --keep-trellis 只控制不迁移旧 Trellis，仍会弹出选择框（除非给了 --<宿主> 开关）。
       检测到 Trellis 时：终端会询问是否导入；非交互环境需显式给 --import-trellis / --no-import-trellis。
       迁移会把 .trellis 与 Trellis 的 skills/agents/commands/hooks 移到 bak/trellis-<时间戳>/，
       不删除、可恢复；导入会把 md/txt 原样复制，并把 task.json / check.jsonl / implement.jsonl
@@ -46,6 +52,8 @@ function helpText() {
       升级本机 npm 全局安装的 @trail-workflow/trail（默认 @latest），不改当前项目文件。
       --tag 指定发行标签或版本（只允许字母、数字、点、连字符和下划线，如 beta、1.2.3）；
       --dry-run 只打印将执行的 npm 命令，不实际调用 npm。
+      真实升级成功后读取 npm 全局包的 package.json 版本并打印实际版本号；
+      --dry-run 和升级失败不读取版本号，读取失败时提示「未能读取当前安装版本，可运行 trail --version 确认」。
       这是 npm 全局安装；若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。
       npm 不在 PATH 或安装失败时退出码非零，现有 CLI 与项目文件不改动。
   trail update [--dry-run] [--force | --skip-all | --create-new] [--allow-downgrade]
@@ -94,10 +102,11 @@ function helpText() {
   trail --help | -h | help  本帮助
 
 示例：
-  trail init
-  trail init --host claude --host codex
+  trail init --codex
   trail init --dsh
-  trail --init dsh --import-trellis
+  trail init --dsh --codex
+  trail init --dsh --import-trellis
+  trail init                      # 交互终端里用方向键 + 空格选择宿主
   trail new add-tag-filter --title "加标签筛选"
   trail next
   trail resume
@@ -140,15 +149,13 @@ function runNode(script, args, opts = {}) {
 
 function cmdInit(rest) {
   let args = [...rest];
-  if (args[0] && ['dsh', 'zcode'].includes(String(args[0]).toLowerCase())) {
-    args[0] = `--${String(args[0]).toLowerCase()}`;
-  }
-  if (!args.includes('--help') && !args.includes('-h')) {
-    const hasTarget = args.some((a) => a === '--target' || String(a).startsWith('--target='));
-    if (!hasTarget) {
-      const root = gitRoot(process.cwd());
-      if (root) args = ['--target', root, ...args];
-    }
+  const helpRequested = args.includes('--help') || args.includes('-h');
+  const hasTarget = args.some((a) => a === '--target' || String(a).startsWith('--target='));
+  if (!helpRequested && !hasTarget) {
+    const root = gitRoot(process.cwd());
+    if (root) args = ['--target', root, ...args];
+    // 非 Git 目录不注入 --target；位置参数与 --uninstall / --update 等非 init 选项都由安装器统一
+    // 在目标校验前按参数错误拒绝（退出 2），不会被当作目标目录，也不会落入「至少选择一个宿主」。
   }
   return runNode(INSTALLER, ['--init', ...args], { cwd: process.cwd() });
 }
@@ -233,7 +240,7 @@ function upgradeHelpText() {
   --tag <tag|版本>  指定发行标签或版本（如 latest、beta、1.2.3）；默认 latest。
                     只允许字母、数字、点、连字符和下划线（[A-Za-z0-9._-]），且不能以连字符开头；
                     非法值直接报错并以退出码 2 结束，不调用 npm。
-  --dry-run         只打印将执行的 npm 命令，不实际调用 npm。
+  --dry-run         只打印将执行的 npm 命令，不实际调用 npm，也不读取版本号。
   --help, -h        显示本帮助。
 
 说明：
@@ -241,6 +248,9 @@ function upgradeHelpText() {
     若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。
   - 在项目外也可用；不修改任何项目文件。
   - 按 npm 的退出码返回；npm 不在 PATH 或执行失败时打印原因与下一步。
+  - 真实升级成功后执行 npm root -g，读取 @trail-workflow/trail/package.json 的 version，
+    打印实际版本号；--dry-run 和升级失败不读取版本号。
+  - 升级成功但版本号读取失败时仍退出 0，提示「未能读取当前安装版本，可运行 trail --version 确认」。
   - 升级全局 CLI 不会自动刷新项目；刷新项目请在项目内运行 trail update。
 `;
 }
@@ -296,6 +306,44 @@ function findNpmOnPathWin() {
   return null;
 }
 
+function runNpmSync(npmOnPathWin, args, opts = {}) {
+  if (process.platform === 'win32') {
+    if (!npmOnPathWin) return null;
+    // Windows 的 npm 是 .cmd shim：先在 PATH 里确认存在，再由 cmd.exe 按 basename 经 PATH 调用。
+    // 不把 npm 的完整路径交给 /c（路径含空格会被拆开），也不拼 shell 字符串；
+    // 调用方只传固定参数与已按白名单校验的 tag，参数不经过 shell 字符串插值。
+    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+    return spawnSync(comspec, ['/d', '/s', '/c', path.basename(npmOnPathWin), ...args], {
+      stdio: opts.capture ? ['ignore', 'pipe', 'ignore'] : 'inherit',
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: false,
+      timeout: opts.timeout,
+    });
+  }
+  return spawnSync('npm', args, {
+    stdio: opts.capture ? ['ignore', 'pipe', 'ignore'] : 'inherit',
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: false,
+    timeout: opts.timeout,
+  });
+}
+
+function readInstalledGlobalVersion(npmOnPathWin) {
+  const rootResult = runNpmSync(npmOnPathWin, ['root', '-g'], { capture: true, timeout: 15000 });
+  if (!rootResult || rootResult.error || rootResult.status !== 0) return null;
+  const globalRoot = String(rootResult.stdout || '').trim();
+  if (!globalRoot) return null;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(globalRoot, '@trail-workflow', 'trail', 'package.json'), 'utf8'));
+    const version = pkg && typeof pkg.version === 'string' ? pkg.version.trim() : '';
+    return version || null;
+  } catch {
+    return null;
+  }
+}
+
 function cmdUpgrade(rest) {
   let parsed;
   try {
@@ -329,26 +377,13 @@ function cmdUpgrade(rest) {
     return 0;
   }
   const npmArgs = ['install', '-g', spec];
-  let result;
-  if (process.platform === 'win32') {
-    // Windows 的 npm 是 .cmd shim：先在 PATH 里确认存在，再由 cmd.exe 按 basename 经 PATH 调用。
-    // 不把 npm 的完整路径交给 /c（路径含空格会被拆开），也不拼 shell 字符串；
-    // tag 已按白名单校验且不以连字符开头，参数不经过 shell 字符串插值。
-    const npmOnPath = findNpmOnPathWin();
-    if (!npmOnPath) {
-      console.error(`✗ 找不到 npm：在 PATH 中没有找到 npm.cmd，无法升级全局 CLI（${spec}）。`);
-      console.error('  下一步：确认已安装 Node.js（自带 npm），检查 PATH 后重试；未修改任何项目文件。');
-      return 1;
-    }
-    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
-    result = spawnSync(comspec, ['/d', '/s', '/c', path.basename(npmOnPath), ...npmArgs], {
-      stdio: 'inherit',
-      shell: false,
-      windowsHide: false,
-    });
-  } else {
-    result = spawnSync('npm', npmArgs, { stdio: 'inherit', shell: false, windowsHide: false });
+  const npmOnPathWin = process.platform === 'win32' ? findNpmOnPathWin() : null;
+  if (process.platform === 'win32' && !npmOnPathWin) {
+    console.error(`✗ 找不到 npm：在 PATH 中没有找到 npm.cmd，无法升级全局 CLI（${spec}）。`);
+    console.error('  下一步：确认已安装 Node.js（自带 npm），检查 PATH 后重试；未修改任何项目文件。');
+    return 1;
   }
+  const result = runNpmSync(npmOnPathWin, npmArgs);
   if (result.error) {
     const reason =
       result.error.code === 'ENOENT'
@@ -359,7 +394,9 @@ function cmdUpgrade(rest) {
     return 1;
   }
   if (result.status === 0) {
-    console.log(`✓ 已更新全局 CLI：${spec}`);
+    const installedVersion = readInstalledGlobalVersion(npmOnPathWin);
+    console.log(`✓ 已更新全局 CLI：${spec}${installedVersion ? `（版本 ${installedVersion}）` : ''}`);
+    if (!installedVersion) console.log('  未能读取当前安装版本，可运行 trail --version 确认');
     console.log('  这是 npm 全局安装；不改当前项目文件。项目模板用 trail update 刷新。');
     return 0;
   }
@@ -433,7 +470,12 @@ function main() {
   }
   let cmd = argv[0];
   let rest = argv.slice(1);
-  if (cmd === '--init') cmd = 'init';
+  if (cmd === '--init') {
+    console.error(
+      '✗ 已不再支持 trail --init：请改用 trail init，并用规范宿主开关选择宿主（例如 trail init --dsh，或 trail init --codex）。未写入任何文件。',
+    );
+    return 2;
+  }
   if (cmd === 'init') return cmdInit(rest);
   if (cmd === 'uninstall') return cmdUninstall(rest);
   if (cmd === 'restore-trellis') return cmdRestore(rest);

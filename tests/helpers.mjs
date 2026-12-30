@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { computeFingerprints } from '../.trail/lib/git.mjs';
 import { readConfig, readEvidenceLog, scopeFingerprint } from '../.trail/lib/store.mjs';
+import { HOSTS } from '../.trail/lib/hosts.mjs';
 
 export const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SESSION_ENV_KEYS = new Set([
@@ -58,6 +59,22 @@ export function runInstall(repo, args = [], opts = {}) {
   return runNode([path.join(KIT, 'install.mjs'), '--target', repo, ...args], { cwd: KIT, ...opts });
 }
 
+/**
+ * 把宿主写法（规范 id 或别名，可逗号分隔）转成新的规范布尔开关：'claude,pi' → ['--claude-code', '--pi']。
+ * 其余参数（--no-hooks 等）原样保留。只供既有测试夹具显式声明宿主用；新默认行为的测试直接写开关。
+ */
+export function hostFlags(hostSpec, ...rest) {
+  const ids = [];
+  for (const piece of String(hostSpec).split(/[,，]/)) {
+    const token = piece.trim();
+    if (!token) continue;
+    const host = HOSTS.find((h) => h.id === token.toLowerCase() || h.aliases.includes(token.toLowerCase()));
+    if (!host) throw new Error(`hostFlags 未知宿主：${token}`);
+    ids.push(host.id);
+  }
+  return [...ids.map((id) => `--${id}`), ...rest.flatMap((part) => (Array.isArray(part) ? part : [part]))];
+}
+
 export function write(repo, relPath, content) {
   const abs = path.join(repo, ...relPath.split('/'));
   fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -106,7 +123,7 @@ export function makeRepo({ install = false } = {}) {
   write(repo, 'README.md', '# Fixture\n\nA tiny fixture project for Trail tests.\n');
   git(repo, ['add', '-A']);
   git(repo, ['commit', '-m', 'chore: init fixture']);
-  if (install) installRepo(repo);
+  if (install) installRepo(repo, { extra: ['--dsh', '--zcode'] });
   return repo;
 }
 

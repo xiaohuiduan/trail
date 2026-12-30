@@ -169,10 +169,10 @@ test('宿主选择入口判定：仅交互 TTY、未显式指定宿主、且不�
   assert.equal(
     shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: true, flags: { 'keep-trellis': true } }),
     false,
-    '--keep-trellis 与 --host/--dsh/--zcode 同用时由显式宿主跳过选择框',
+    '--keep-trellis 与 --dsh/--codex 等显式宿主开关同用时跳过选择框',
   );
   assert.equal(shouldPromptHostSelection({ isTTY: false, hasExplicitHosts: false, flags: {} }), false, '非 TTY 不询问');
-  assert.equal(shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: true, flags: {} }), false, '--host/--dsh/--zcode 不询问');
+  assert.equal(shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: true, flags: {} }), false, '--dsh/--codex 等宿主开关不询问');
   for (const flag of ['dry-run', 'check', 'uninstall', 'update', 'help']) {
     assert.equal(
       shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: false, flags: { [flag]: true } }),
@@ -182,9 +182,9 @@ test('宿主选择入口判定：仅交互 TTY、未显式指定宿主、且不�
   }
 });
 
-test('选择状态机：默认勾选、上下循环移动、空格切换、空选留在原地、回车提交与取消', () => {
+test('选择状态机：首次全不勾选、上下循环移动、空格切换、空选留在原地、回车提交与取消', () => {
   let state = initialPickerState(HOST_IDS);
-  assert.deepEqual(state.selected, ['dsh', 'zcode'], '首次默认预选 dsh + zcode');
+  assert.deepEqual(state.selected, [], '首次安装不预选任何宿主');
   assert.equal(state.index, 0);
 
   state = applyPickerKey(state, HOST_IDS, { name: 'down' });
@@ -210,6 +210,15 @@ test('选择状态机：默认勾选、上下循环移动、空格切换、空�
   assert.match(state.message, /至少选择一个宿主/);
 
   state = applyPickerKey(initialPickerState(HOST_IDS), HOST_IDS, { name: 'return' });
+  assert.equal(state.status, 'active', '首次空选按回车留在选择框');
+  assert.match(state.message, /至少选择一个宿主/);
+
+  // 空格勾选 dsh 与 zcode 后回车提交。
+  state = initialPickerState(HOST_IDS);
+  state = applyPickerKey(state, HOST_IDS, { name: 'space', str: ' ' });
+  state = applyPickerKey(state, HOST_IDS, { name: 'down' });
+  state = applyPickerKey(state, HOST_IDS, { name: 'space', str: ' ' });
+  state = applyPickerKey(state, HOST_IDS, { name: 'return' });
   assert.equal(state.status, 'submitted');
   assert.deepEqual(state.selected, ['dsh', 'zcode']);
 
@@ -218,7 +227,7 @@ test('选择状态机：默认勾选、上下循环移动、空格切换、空�
   assert.equal(applyPickerKey(initialPickerState(HOST_IDS), HOST_IDS, { name: 'escape' }).status, 'cancelled');
 });
 
-test('选择框渲染：12 个宿主的 id 与名称、已安装/默认标记和当前勾选状态', () => {
+test('选择框渲染：12 个宿主的 id 与名称、首次全部 [ ] 且无默认标记、已安装项预选', () => {
   const firstLines = buildPickerLines(HOST_OPTIONS, initialPickerState(HOST_IDS), { installed: null }).join('\n');
   for (const host of HOSTS) {
     assert.ok(firstLines.includes(host.id), `应列出 ${host.id}`);
@@ -227,10 +236,13 @@ test('选择框渲染：12 个宿主的 id 与名称、已安装/默认标记和
   const dshLine = firstLines.split('\n').find((l) => l.includes('dsh') && l.includes('DSH'));
   const zcodeLine = firstLines.split('\n').find((l) => l.includes('zcode') && l.includes('ZCode'));
   const claudeLine = firstLines.split('\n').find((l) => l.includes('claude-code'));
-  assert.match(dshLine, /\[x\]/);
-  assert.match(dshLine, /默认/);
-  assert.match(zcodeLine, /\[x\]/);
+  assert.match(dshLine, /\[ \]/);
+  assert.match(zcodeLine, /\[ \]/);
   assert.match(claudeLine, /\[ \]/);
+  assert.equal(firstLines.match(/\[x\]/g), null, '首次安装 12 个宿主全部未勾选');
+  assert.doesNotMatch(firstLines, /默认/, '首次安装不显示任何“默认”标记');
+  const listed = firstLines.split('\n').filter((l) => /^[> ] \[[ x]\] /.test(l));
+  assert.equal(listed.length, 12, '选择框应列出 12 个宿主');
   assert.match(firstLines, /空格/);
 
   const installed = ['pi', 'claude-code'];
@@ -249,6 +261,11 @@ test('交互驱动：方向键 + 空格 + 回车提交，退出后恢复终端�
   await press(input, '\x1b[B'); // dsh → zcode
   await press(input, '\u001b[B'); // zcode → claude-code
   await press(input, ' '); // 勾选 claude-code
+  await press(input, '\x1b[A'); // claude-code → zcode
+  await press(input, '\x1b[A'); // zcode → dsh
+  await press(input, ' '); // 勾选 dsh
+  await press(input, '\x1b[B'); // dsh → zcode
+  await press(input, ' '); // 勾选 zcode
   await press(input, '\r'); // 提交
   const result = await pending;
   assert.equal(result.status, 'submitted');
@@ -261,15 +278,14 @@ test('交互驱动：方向键 + 空格 + 回车提交，退出后恢复终端�
   assert.match(output.text(), /claude-code[\s\S]*Claude Code/);
 });
 
-test('交互驱动：空选提示后可继续选择；取消与 EOF 恢复终端且 Promise 正常结束', async () => {
+test('交互驱动：首次空选按回车提示并留在选择框；空格勾选后才提交；取消、Esc 与 EOF 恢复终端且 Promise 正常结束', async () => {
   const { input, output, rawCalls } = fakeTTY();
   const pending = runHostPicker({ hosts: HOST_OPTIONS, installed: null, input, output });
-  await press(input, ' '); // 取消 dsh（当前在第 0 项）
-  await press(input, '\u001b[B'); // 移到 zcode
-  await press(input, ' '); // 取消 zcode → 空选
+  assert.doesNotMatch(output.text(), /\[x\]/, '首次渲染没有已勾选宿主');
   await press(input, '\r');
   assert.match(output.text(), /至少选择一个宿主/);
-  await press(input, ' '); // 重新勾选 zcode
+  await press(input, '\u001b[B'); // 移到 zcode
+  await press(input, ' '); // 勾选 zcode
   await press(input, '\r');
   const ok = await pending;
   assert.deepEqual(ok.selected, ['zcode']);
@@ -278,11 +294,12 @@ test('交互驱动：空选提示后可继续选择；取消与 EOF 恢复终端
   // 已安装宿主保留：空格不会取消已安装项，并给出清楚提示。
   const installedTty = fakeTTY();
   const installedPending = runHostPicker({ hosts: HOST_OPTIONS, installed: ['pi'], input: installedTty.input, output: installedTty.output });
-  await press(installedTty.input, ' '); // pi 已安装，不可取消
+  await press(installedTty.input, ' '); // 已预选的 pi（index 0）不能取消
   await press(installedTty.input, '\x03');
   const kept = await installedPending;
   assert.equal(kept.status, 'cancelled');
   assert.match(installedTty.output.text(), /已安装，会在重新初始化时保留/);
+  assert.match(installedTty.output.text(), /\[x\] pi/, '已安装项保持勾选');
   assert.deepEqual(installedTty.rawCalls, [true, false]);
 
   // 已安装宿主预选后直接回车，只返回已安装宿主。
@@ -299,6 +316,19 @@ test('交互驱动：空选提示后可继续选择；取消与 EOF 恢复终端
   assert.equal(cancelled.reason, 'sigint');
   assert.deepEqual(cancelTty.rawCalls, [true, false], 'Ctrl+C 后同样关闭原始模式');
   assert.equal(cancelTty.input.listenerCount('keypress'), 0);
+  assert.match(cancelTty.output.text(), /已取消初始化（Ctrl\+C）：未写入任何文件/);
+
+  const escTty = fakeTTY();
+  const escPending = runHostPicker({ hosts: HOST_OPTIONS, installed: null, input: escTty.input, output: escTty.output });
+  await press(escTty.input, ' '); // 先勾选一个，再按 Esc 取消：仍不得提交
+  await press(escTty.input, '\x1b');
+  const escaped = await escPending;
+  assert.equal(escaped.status, 'cancelled');
+  assert.equal(escaped.reason, 'escape');
+  assert.deepEqual(escaped.selected, []);
+  assert.match(escTty.output.text(), /已取消初始化（Esc）：未写入任何文件/);
+  assert.deepEqual(escTty.rawCalls, [true, false], 'Esc 后同样关闭原始模式');
+  assert.equal(escTty.input.listenerCount('keypress'), 0);
 
   const eofTty = fakeTTY();
   const eofPending = runHostPicker({ hosts: HOST_OPTIONS, installed: null, input: eofTty.input, output: eofTty.output });
@@ -346,7 +376,7 @@ test('init 选择衔接：Ctrl+C / EOF 返回取消且不改目标仓库；非 T
       assert.deepEqual(snapshot(), before, '取消后仓库文件应保持原样');
     }
 
-    // 非 TTY：不询问，交回原有显式列表（此时为空，后续由既有默认规则处理）。
+    // 非 TTY：不询问，交回显式列表（此时为空；CLI 层会报错退出 2）。
     const nonTty = await resolveInitHostSelection({
       target: repo,
       flags: {},
@@ -356,17 +386,17 @@ test('init 选择衔接：Ctrl+C / EOF 返回取消且不改目标仓库；非 T
     });
     assert.deepEqual(nonTty, { prompted: false, cancelled: false, selected: [] });
 
-    // 显式 --host：即使 TTY 也不询问。
+    // 显式宿主开关：即使 TTY 也不询问。
     const explicit = await resolveInitHostSelection({
       target: repo,
-      flags: { host: ['claude'] },
+      flags: { 'claude-code': true },
       explicitHosts: ['claude-code'],
       interactive: true,
       log: () => {},
     });
     assert.deepEqual(explicit, { prompted: false, cancelled: false, selected: ['claude-code'] });
 
-    // 交互选择提交后返回所选宿主，且预选已安装宿主。
+    // 交互选择首次全不勾选：空选回车留在选择框；空格勾选后才返回所选宿主。
     const tty = fakeTTY();
     const pending = resolveInitHostSelection({
       target: repo,
@@ -377,54 +407,97 @@ test('init 选择衔接：Ctrl+C / EOF 返回取消且不改目标仓库；非 T
       output: tty.output,
       log: () => {},
     });
+    await press(tty.input, '\r'); // 空选回车不提交
+    assert.equal(tty.output.text().includes('至少选择一个宿主'), true);
     await press(tty.input, '\u001b[B'); // zcode
     await press(tty.input, '\u001b[B'); // claude-code
-    await press(tty.input, ' ');
+    await press(tty.input, ' '); // 勾选 claude-code
     await press(tty.input, '\r');
     const picked = await pending;
     assert.equal(picked.prompted, true);
     assert.equal(picked.cancelled, false);
-    assert.deepEqual(picked.selected, ['dsh', 'zcode', 'claude-code']);
+    assert.deepEqual(picked.selected, ['claude-code']);
+    assert.ok(!exists(repo, '.trail'), '只做选择不写文件');
   } finally {
     cleanup(repo);
   }
 });
 
-test('CLI 兼容：非 TTY 无参数 init 不等待选择框，保持默认 dsh + zcode；--host 仍只装所选宿主', () => {
+test('AC-2 非 TTY 无宿主开关报错退出 2 且不落盘；旧写法 --host / 位置参数 / 别名 / trail --init 被拒绝；规范开关只装所选宿主', () => {
   const repo = makeRepo();
-  const repo2 = makeRepo();
+  const fresh = makeRepo();
   try {
-    // 管道输入几个按键也不应触发选择框或卡住。
-    const r = runNode([BIN, 'init', '--target', repo], { cwd: repo, input: '\u001b[B \r', timeout: 60000 });
-    assert.equal(r.status, 0, r.stderr);
-    assert.doesNotMatch(r.stdout, /上下方向键|空格.*勾选|Ctrl\+C.*取消/, '非 TTY 不应显示选择框或提示');
-    const manifest = JSON.parse(read(repo, '.trail/.install-manifest.json'));
-    assert.deepEqual(manifest.hosts, ['dsh', 'zcode']);
-    assert.ok(fs.existsSync(path.join(repo, '.trail', 'config.json')));
-    assert.ok(fs.existsSync(path.join(repo, '.agents', 'skills', 'trail-think', 'SKILL.md')));
+    const statusBefore = git(repo, ['status', '--porcelain']).stdout;
+    // 非 TTY 且给管道按键也不应触发选择框或卡住：直接报错退出 2。
+    const r = runNode([BIN, 'init', '--target', repo], { cwd: repo, input: '\u001b[B \r', timeout: 60000, allowFail: true });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /至少选择一个宿主/);
+    assert.match(r.stderr, /--dsh/);
+    assert.match(r.stderr, /--codex/);
+    assert.doesNotMatch(r.stdout, /上下方向键|空格.*勾选|Ctrl\+C.*取消/, '非 TTY 不应显示选择框');
+    assert.equal(git(repo, ['status', '--porcelain']).stdout, statusBefore, '报错后目标仓库不应有改动');
+    assert.equal(exists(repo, '.trail'), false);
+    assert.equal(exists(repo, '.agents'), false);
+    assert.equal(exists(repo, '.zcode'), false);
 
-    const r2 = runNode([BIN, 'init', '--host', 'claude', '--target', repo2], { cwd: repo2, timeout: 60000 });
+    // 旧写法与别名一律拒绝且不落盘。
+    for (const badArgs of [
+      ['init', '--host', 'codex'],
+      ['init', '--host', 'codex', '--target', repo],
+      ['init', 'dsh'],
+      ['init', '--claude', '--target', repo],
+      ['init', '--mcode', '--target', repo],
+      ['--init', '--dsh', '--target', repo],
+      ['--init', '--dsh'],
+    ]) {
+      const bad = runNode([BIN, ...badArgs], { cwd: repo, timeout: 60000, allowFail: true });
+      assert.equal(bad.status, 2, `${badArgs.join(' ')} 应退出 2：${bad.stdout}\n${bad.stderr}`);
+      if (badArgs[0] === 'init' && !badArgs[1].startsWith('-')) {
+        assert.match(bad.stderr, /多余参数/, '位置参数宿主应被明确拒绝为多余参数');
+      }
+      assert.equal(git(repo, ['status', '--porcelain']).stdout, statusBefore, `${badArgs.join(' ')} 不应写任何文件`);
+      assert.equal(exists(repo, '.trail'), false, `${badArgs.join(' ')} 不应安装`);
+    }
+
+    const r2 = runNode([BIN, 'init', '--claude-code', '--target', fresh], { cwd: fresh, timeout: 60000 });
     assert.equal(r2.status, 0, r2.stderr);
     assert.doesNotMatch(r2.stdout, /上下方向键|空格.*勾选|Ctrl\+C.*取消/);
-    const manifest2 = JSON.parse(read(repo2, '.trail/.install-manifest.json'));
-    assert.deepEqual(manifest2.hosts, ['claude-code'], '--host claude 不追加默认 dsh/zcode');
-    assert.ok(!fs.existsSync(path.join(repo2, '.zcode')), '显式宿主不写 ZCode 专属文件');
-    assert.ok(fs.existsSync(path.join(repo2, '.claude', 'skills', 'trail-think', 'SKILL.md')));
+    const manifest2 = JSON.parse(read(fresh, '.trail/.install-manifest.json'));
+    assert.deepEqual(manifest2.hosts, ['claude-code'], '只装所选宿主，不追加默认 dsh/zcode');
+    assert.ok(!fs.existsSync(path.join(fresh, '.zcode')), '未选 ZCode 不写其专属文件');
+    assert.ok(fs.existsSync(path.join(fresh, '.claude', 'skills', 'trail-think', 'SKILL.md')));
+    assert.equal(exists(fresh, '.codex'), false);
+
+    // 带 --target 的位置参数宿主：先解析参数，位置参数被当作多余参数拒绝（退出 2，不写文件）。
+    const pos = runNode([BIN, 'init', 'dsh', '--target', fresh], { cwd: fresh, timeout: 60000, allowFail: true });
+    assert.equal(pos.status, 2, `${pos.stdout}\n${pos.stderr}`);
+    assert.match(pos.stderr, /多余参数：dsh/);
+    assert.equal(exists(fresh, '.codex'), false);
+    assert.equal(exists(fresh, '.zcode'), false);
   } finally {
     cleanup(repo);
-    cleanup(repo2);
+    cleanup(fresh);
   }
 });
 
-test('CLI 兼容：--dsh / --zcode 旧别名保持原行为；--dry-run 不写文件也不显示选择框', () => {
+test('AC-1/AC-2 规范开关 --dsh / --zcode / 组合；--dry-run 无宿主开关报错退出 2 且不写文件', () => {
   const repo = makeRepo();
   const repoDsh = makeRepo();
   const repoZcode = makeRepo();
   try {
-    const dry = runNode([BIN, 'init', '--target', repo, '--dry-run'], { cwd: repo, timeout: 60000 });
-    assert.equal(dry.status, 0, dry.stderr);
+    const dry = runNode([BIN, 'init', '--target', repo, '--dry-run'], { cwd: repo, timeout: 60000, allowFail: true });
+    assert.equal(dry.status, 2, dry.stdout + dry.stderr);
+    assert.match(dry.stderr, /至少选择一个宿主/);
+    assert.match(dry.stderr, /--dsh/);
+    assert.match(dry.stderr, /--codex/);
     assert.doesNotMatch(dry.stdout, /上下方向键|空格.*勾选|Ctrl\+C.*取消/);
+    assert.ok(!fs.existsSync(path.join(repo, '.trail')), '--dry-run 无宿主开关不应写入文件');
+
+    const dryOk = runNode([BIN, 'init', '--codex', '--target', repo, '--dry-run'], { cwd: repo, timeout: 60000 });
+    assert.equal(dryOk.status, 0, dryOk.stdout + dryOk.stderr);
+    assert.match(dryOk.stdout, /dry-run/);
     assert.ok(!fs.existsSync(path.join(repo, '.trail')), '--dry-run 不应写入文件');
+    assert.ok(!fs.existsSync(path.join(repo, '.codex')), '--dry-run 不应写 Codex hooks');
 
     const dsh = runNode([BIN, 'init', '--dsh', '--target', repoDsh], { cwd: repoDsh, timeout: 60000 });
     assert.equal(dsh.status, 0, dsh.stderr);
@@ -436,6 +509,15 @@ test('CLI 兼容：--dsh / --zcode 旧别名保持原行为；--dry-run 不写�
     assert.deepEqual(JSON.parse(read(repoZcode, '.trail/.install-manifest.json')).hosts, ['zcode']);
     const zc = JSON.parse(read(repoZcode, '.zcode/config.json'));
     assert.ok(JSON.stringify(zc.hooks).includes('zcode-hook.mjs'));
+
+    const repoBoth = makeRepo();
+    try {
+      const both = runNode([BIN, 'init', '--zcode', '--dsh', '--target', repoBoth], { cwd: repoBoth, timeout: 60000 });
+      assert.equal(both.status, 0, both.stdout + both.stderr);
+      assert.deepEqual(JSON.parse(read(repoBoth, '.trail/.install-manifest.json')).hosts, ['dsh', 'zcode'], '组合开关按注册表顺序记录两者');
+    } finally {
+      cleanup(repoBoth);
+    }
   } finally {
     cleanup(repo);
     cleanup(repoDsh);
@@ -443,19 +525,28 @@ test('CLI 兼容：--dsh / --zcode 旧别名保持原行为；--dry-run 不写�
   }
 });
 
-test('帮助与 README：说明交互式选择与参数两种用法', () => {
+test('帮助与 README：说明交互式选择、规范宿主开关与无默认行为', () => {
   const installHelp = runNode([path.join(KIT, 'install.mjs'), '--help']).stdout;
   assert.match(installHelp, /交互|选择框/);
   assert.match(installHelp, /空格/);
   assert.match(installHelp, /回车/);
   assert.match(installHelp, /Ctrl\+C/);
+  assert.match(installHelp, /--dsh/);
+  assert.match(installHelp, /--codex/);
+  assert.match(installHelp, /没有默认宿主|首次没有默认宿主/);
   const binHelp = runNode([BIN, '--help']).stdout;
   assert.match(binHelp, /空格.*勾选|空格选中/);
   assert.match(binHelp, /回车确认/);
   assert.match(binHelp, /Ctrl\+C/);
+  assert.match(binHelp, /trail init --dsh/);
+  assert.match(binHelp, /trail init --codex/);
+  assert.match(binHelp, /没有默认宿主/);
   const readme = read(KIT, 'README.md');
   assert.match(readme, /选择框/);
   assert.match(readme, /空格/);
+  assert.match(readme, /没有默认宿主/);
+  assert.match(readme, /trail init --dsh/);
+  assert.doesNotMatch(readme, /trail init --host/);
 });
 
 test('交互式 init 的 --dry-run / --check / --uninstall / --update / --help 不显示选择框', async () => {
@@ -473,14 +564,17 @@ test('交互式 init 的 --dry-run / --check / --uninstall / --update / --help �
     assert.deepEqual(dry, { prompted: false, cancelled: false, selected: [] });
     assert.equal(dryTty.rawCalls.length, 0, 'dry-run 不进入原始模式');
 
+    // init --check 是只读检查：转发给安装器的 --check（未安装时退出 1 并提示先 init），不进入选择框、不等待输入。
     const check = runNode([BIN, 'init', '--check', '--target', repo], { cwd: repo, timeout: 60000, allowFail: true });
-    assert.doesNotMatch(check.stdout + check.stderr, /上下方向键|空格.*勾选|Ctrl\+C.*取消/);
+    assert.notEqual(check.status, 0);
+    assert.match(check.stdout + check.stderr, /没有安装记录|没有安装清单|尚未安装/);
+    assert.doesNotMatch(check.stdout + check.stderr, /选择要在哪些宿主里安装 Trail|上下方向键|已选 \d+ 个/);
     const update = runNode([BIN, 'update', '--dry-run', '--target', repo], { cwd: repo, timeout: 60000, allowFail: true });
     assert.doesNotMatch(update.stdout + update.stderr, /上下方向键|空格.*勾选|Ctrl\+C.*取消/);
     for (const args of [['--help'], ['init', '--help'], ['update', '--help']]) {
       const r = runNode([BIN, ...args], { cwd: repo, timeout: 60000 });
       assert.match(r.stdout, /=|用法|选项|帮助/);
-      assert.doesNotMatch(r.stdout, /已选择宿主：|至少选择一个宿主/);
+      assert.doesNotMatch(r.stdout, /已选择宿主：/, '--help 不应出现已提交的选择结果');
     }
   } finally {
     cleanup(repo);
@@ -503,8 +597,17 @@ test('回归（高）：TTY 选择框确认后，Trellis 询问仍等待输入�
   let runtime;
   try {
     runtime = spawnTTYInstall(repo, [], shimDir.shim);
-    await waitForOutput(runtime, /已选 2 个：dsh、zcode/);
+    await waitForOutput(runtime, /已选 0 个：（无）/);
+    // 首次渲染 12 个宿主全部未勾选；直接回车提示后留在选择框。
+    assert.doesNotMatch(runtime.stdout(), /\[x\]/, '首次选择框不应预选任何宿主');
+    assert.doesNotMatch(runtime.output(), /默认/);
     runtime.send('\r');
+    await waitForOutput(runtime, /至少选择一个宿主/);
+    runtime.send(' '); // 勾选当前项 dsh
+    runtime.send('\u001b[B'); // 移到 zcode
+    runtime.send(' '); // 勾选 zcode
+    runtime.send('\r');
+    await waitForOutput(runtime, /已选 2 个：dsh、zcode/);
     await waitForOutput(runtime, /是否导入 Trellis/);
     // 旧实现（cleanup 里 unref stdin）在这一步拿不到输入，进程会直接以 0 退出且不安装。
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -537,8 +640,12 @@ test('回归（高）：TTY 选择框确认后，Trellis 询问默认回车（Y�
   let runtime;
   try {
     runtime = spawnTTYInstall(repo, [], shimDir.shim);
-    await waitForOutput(runtime, /已选 2 个：dsh、zcode/);
+    await waitForOutput(runtime, /已选 0 个：（无）/);
+    runtime.send(' '); // 勾选 dsh
+    runtime.send('\u001b[B'); // 移到 zcode
+    runtime.send(' ');
     runtime.send('\r');
+    await waitForOutput(runtime, /已选 2 个：dsh、zcode/);
     await waitForOutput(runtime, /是否导入 Trellis/);
     await new Promise((resolve) => setTimeout(resolve, 150));
     runtime.send('\r'); // 默认 Y
@@ -555,20 +662,18 @@ test('回归（高）：TTY 选择框确认后，Trellis 询问默认回车（Y�
   }
 });
 
-test('回归（中）：TTY 下 --keep-trellis 仍弹选择框并按所选宿主安装；显式 --host 时跳过选择框', async () => {
+test('回归（中）：TTY 下 --keep-trellis 仍弹无默认选择框并按所选宿主安装；显式 --claude-code 时跳过选择框', async () => {
   const repo = makeTrellisTarget();
   const shimDir = makeFakeTTYPreload();
   let runtime;
   try {
     runtime = spawnTTYInstall(repo, ['--keep-trellis'], shimDir.shim);
     await waitForOutput(runtime, /选择要在哪些宿主里安装 Trail（共 12 个）/);
-    await waitForOutput(runtime, /已选 2 个：dsh、zcode/);
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await waitForOutput(runtime, /已选 0 个：（无）/);
     runtime.send('\u001b[B'); // dsh → zcode
-    await new Promise((resolve) => setTimeout(resolve, 60));
     runtime.send('\u001b[B'); // zcode → claude-code
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    runtime.send(' ');
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    runtime.send(' '); // 只勾选 claude-code
     await new Promise((resolve) => setTimeout(resolve, 60));
     runtime.send('\r');
     runtime.endInput();
@@ -577,7 +682,7 @@ test('回归（中）：TTY 下 --keep-trellis 仍弹选择框并按所选宿主
     assert.match(runtime.output(), /保留 Trellis 共存（--keep-trellis）/);
     assert.doesNotMatch(runtime.output(), /是否导入 Trellis/);
     const manifest = JSON.parse(read(repo, '.trail/.install-manifest.json'));
-    assert.deepEqual(manifest.hosts, ['dsh', 'zcode', 'claude-code'], '应按选择框里勾选的宿主安装，而非默认');
+    assert.deepEqual(manifest.hosts, ['claude-code'], '只按选择框里勾选的宿主安装，不追加默认');
     assert.ok(fs.existsSync(path.join(repo, '.claude', 'skills', 'trail-think', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(repo, '.trellis', 'spec', 'a.md')), '--keep-trellis 不移动 .trellis');
     assert.equal(fs.existsSync(path.join(repo, 'bak')), false, '--keep-trellis 不生成备份');
@@ -592,10 +697,10 @@ test('回归（中）：TTY 下 --keep-trellis 仍弹选择框并按所选宿主
   const shimDir2 = makeFakeTTYPreload();
   let runtime2;
   try {
-    runtime2 = spawnTTYInstall(repo2, ['--keep-trellis', '--host', 'claude'], shimDir2.shim);
+    runtime2 = spawnTTYInstall(repo2, ['--keep-trellis', '--claude-code'], shimDir2.shim);
     const exit = await waitForExit(runtime2);
     assert.equal(exit.code, 0, `${runtime2.stdout()}\n${runtime2.stderr()}`);
-    assert.doesNotMatch(runtime2.output(), /选择要在哪些宿主里安装 Trail/, '--keep-trellis 与 --host 同用不进入选择框');
+    assert.doesNotMatch(runtime2.output(), /选择要在哪些宿主里安装 Trail/, '--keep-trellis 与宿主开关同用不进入选择框');
     assert.deepEqual(JSON.parse(read(repo2, '.trail/.install-manifest.json')).hosts, ['claude-code']);
     assert.ok(fs.existsSync(path.join(repo2, '.trellis', 'spec', 'a.md')));
   } finally {
@@ -611,12 +716,14 @@ test('回归：无 Trellis 时选择框提交后进程自然退出，不会被�
   let runtime;
   try {
     runtime = spawnTTYInstall(repo, [], shimDir.shim);
-    await waitForOutput(runtime, /已选 2 个：dsh、zcode/);
+    await waitForOutput(runtime, /已选 0 个：（无）/);
+    runtime.send(' '); // 勾选 dsh，选中单个宿主
+    await waitForOutput(runtime, /已选 1 个：dsh/);
     runtime.send('\r');
     runtime.endInput();
     const exit = await waitForExit(runtime, 15000);
     assert.equal(exit.code, 0, `${runtime.stdout()}\n${runtime.stderr()}`);
-    assert.deepEqual(JSON.parse(read(repo, '.trail/.install-manifest.json')).hosts, ['dsh', 'zcode']);
+    assert.deepEqual(JSON.parse(read(repo, '.trail/.install-manifest.json')).hosts, ['dsh']);
   } finally {
     killRuntime(runtime);
     cleanup(repo);
@@ -628,7 +735,7 @@ test('卸载（中）：全局 trail uninstall 在项目目录/子目录可用�
   const repo = makeRepo();
   try {
     // 项目里先装好 Trail（项目本身没有 install.mjs）；全局入口调用包内安装器完成卸载。
-    let r = runNode([BIN, 'init', '--host', 'claude', '--target', repo], { cwd: repo, timeout: 60000 });
+    let r = runNode([BIN, 'init', '--claude-code', '--target', repo], { cwd: repo, timeout: 60000 });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(fs.existsSync(path.join(repo, 'install.mjs')), false, '项目里本来就没有 install.mjs');
     write(repo, '.trail/tasks/keep-me.txt', 'user task data\n');
@@ -685,7 +792,7 @@ test('卸载（中）：全局 trail uninstall 在项目目录/子目录可用�
     // --force 删除被改过的受管文件（在另一个新安装的项目上，清单还在）。
     const repoForce = makeRepo();
     try {
-      r = runNode([BIN, 'init', '--host', 'claude', '--target', repoForce], { cwd: repoForce, timeout: 60000 });
+      r = runNode([BIN, 'init', '--claude-code', '--target', repoForce], { cwd: repoForce, timeout: 60000 });
       assert.equal(r.status, 0, r.stdout + r.stderr);
       write(repoForce, '.agents/skills/trail-think/SKILL.md', '我改过的受管文件\n');
       write(repoForce, '.trail/tasks/keep-force.txt', '保留数据\n');
@@ -736,7 +843,7 @@ test('卸载（中）：trail uninstall 的边界与控制台入口报错：非 
     // 项目内 CLI 不提供 uninstall（卸载是全局命令）。
     const installed = makeRepo();
     try {
-      runNode([BIN, 'init', '--host', 'claude', '--target', installed], { cwd: installed, timeout: 60000 });
+      runNode([BIN, 'init', '--claude-code', '--target', installed], { cwd: installed, timeout: 60000 });
       const local = runNode([path.join(installed, '.trail', 'trail.mjs'), 'uninstall'], { cwd: installed, timeout: 30000, allowFail: true });
       assert.notEqual(local.status, 0, '项目内 CLI 不提供 uninstall 子命令');
     } finally {
@@ -771,4 +878,165 @@ test('帮助与文档（卸载）：README、安装页、两份 --help 都给出
   assert.ok(!gettingStarted.includes('先用安装器 `node install.mjs --target <项目> --uninstall` 卸载'));
   // README 的底层安装器段仍记录源码仓库里的 node install.mjs 用法。
   assert.match(readme, /node install\.mjs --target <项目> --uninstall/);
+});
+
+test('评审返工 Major 1：--check 与 --uninstall 互斥且零写入；init 下 --uninstall / --update 明确拒绝；init --check 仍只读', () => {
+  const repo = makeRepo();
+  try {
+    let r = runNode([BIN, 'init', '--codex', '--target', repo], { cwd: repo, timeout: 60000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-m', 'chore: install trail codex']);
+    const snapshot = () => ({
+      head: git(repo, ['rev-parse', 'HEAD']).stdout.trim(),
+      status: git(repo, ['status', '--porcelain']).stdout,
+    });
+    const before = snapshot();
+    assert.ok(exists(repo, '.codex/hooks.json'));
+    assert.ok(exists(repo, '.trail/.install-manifest.json'));
+
+    // 入口与两种安装器写法都必须拒绝 --check --uninstall：只读检查不能顺带卸载。
+    for (const [label, nodeArgs] of [
+      ['trail init --check --uninstall', [BIN, 'init', '--check', '--uninstall', '--target', repo]],
+      ['install.mjs --init --check --uninstall', [path.join(KIT, 'install.mjs'), '--init', '--check', '--uninstall', '--target', repo]],
+      ['install.mjs --check --uninstall', [path.join(KIT, 'install.mjs'), '--check', '--uninstall', '--target', repo]],
+    ]) {
+      const res = runNode(nodeArgs, { cwd: repo, timeout: 60000, allowFail: true });
+      assert.equal(res.status, 2, `${label} 应退出 2：${res.stdout}\n${res.stderr}`);
+      assert.match(res.stderr, /--check 与 --uninstall 不能同时用/, label);
+      assert.match(res.stderr, /未卸载|未写入/, label);
+      assert.ok(exists(repo, '.codex/hooks.json'), `${label} 不应删除 Codex hooks`);
+      assert.ok(exists(repo, '.trail/.install-manifest.json'), `${label} 不应删除安装清单`);
+      assert.ok(exists(repo, '.trail/trail.mjs'), `${label} 不应删除受管文件`);
+      assert.deepEqual(snapshot(), before, `${label} 不应改动仓库`);
+    }
+
+    // init 下 --uninstall / --update 也不是合法组合，统一退出 2 且不卸载、不更新。
+    r = runNode([BIN, 'init', '--uninstall', '--target', repo], { cwd: repo, timeout: 60000, allowFail: true });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /--uninstall 不能与 --init 同时用/);
+    assert.ok(exists(repo, '.codex/hooks.json'));
+    assert.ok(exists(repo, '.trail/.install-manifest.json'));
+    assert.deepEqual(snapshot(), before);
+
+    r = runNode([BIN, 'init', '--update', '--target', repo], { cwd: repo, timeout: 60000, allowFail: true });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /--update 不能与 --init 同时用/);
+    assert.deepEqual(snapshot(), before);
+    r = runNode([path.join(KIT, 'install.mjs'), '--init', '--uninstall', '--target', repo], { cwd: repo, timeout: 60000, allowFail: true });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /--uninstall 不能与 --init 同时用/);
+    assert.deepEqual(snapshot(), before);
+
+    // init --check 保持只读：不要求宿主开关，不写文件。
+    r = runNode([BIN, 'init', '--check', '--target', repo], { cwd: repo, timeout: 60000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Trail check/);
+    assert.deepEqual(snapshot(), before);
+  } finally {
+    cleanup(repo);
+  }
+});
+
+test('评审返工 Major 2：规范 --zcode 与 --dsh --zcode 保留自动合并，--dsh 保留隐式跳过 ZCode hooks；显式 --no-zcode-hooks 优先', () => {
+  const userHooks = {
+    customKey: 'keep-me',
+    hooks: {
+      enabled: false,
+      events: { Stop: [{ hooks: [{ type: 'command', command: 'echo keep-me' }] }] },
+    },
+  };
+  const userText = `${JSON.stringify(userHooks, null, 2)}\n`;
+
+  // 规范 --zcode：目标已有非 Trail hooks 时自动合并（旧行为），保留用户配置与 hooks。
+  for (const [label, args] of [
+    ['trail init --zcode', [BIN, 'init', '--zcode']],
+    ['trail init --dsh --zcode', [BIN, 'init', '--dsh', '--zcode']],
+    ['install.mjs --zcode', [path.join(KIT, 'install.mjs'), '--zcode']],
+  ]) {
+    const repo = makeRepo();
+    try {
+      write(repo, '.zcode/config.json', userText);
+      const r = runNode([...args, '--target', repo], { cwd: repo, timeout: 60000 });
+      assert.equal(r.status, 0, `${label}: ${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /ZCode hooks：merged/, label);
+      const zc = JSON.parse(read(repo, '.zcode/config.json'));
+      assert.equal(zc.customKey, 'keep-me', `${label} 应保留用户顶层键`);
+      assert.match(JSON.stringify(zc.hooks.events.Stop), /echo keep-me/, `${label} 应保留用户 Stop hooks`);
+      assert.match(JSON.stringify(zc.hooks.events.SessionStart), /zcode-hook\.mjs/, `${label} 应合并 Trail SessionStart`);
+      assert.match(JSON.stringify(zc.hooks.events.UserPromptSubmit), /zcode-hook\.mjs/, `${label} 应合并 Trail UserPromptSubmit`);
+      assert.equal(zc.hooks.enabled, true, `${label} 合并后启用 hooks`);
+      const manifest = JSON.parse(read(repo, '.trail/.install-manifest.json'));
+      assert.deepEqual(manifest.hosts, args.includes('--dsh') ? ['dsh', 'zcode'] : ['zcode'], label);
+      assert.equal(manifest.zcodeHooks, true, label);
+    } finally {
+      cleanup(repo);
+    }
+  }
+
+  // 只给 --dsh（没有 --zcode）：即使清单里已有 zcode，也不写 ZCode hooks（隐式 --no-zcode-hooks）。
+  for (const [label, args] of [
+    ['trail init --dsh', [BIN, 'init', '--dsh']],
+    ['install.mjs --dsh', [path.join(KIT, 'install.mjs'), '--dsh']],
+  ]) {
+    const repo = makeRepo();
+    try {
+      write(repo, '.zcode/config.json', userText);
+      let r = runNode([BIN, 'init', '--zcode', '--no-hooks', '--target', repo], { cwd: repo, timeout: 60000 });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.equal(read(repo, '.zcode/config.json'), userText, '--no-hooks 不应改写已有配置');
+      r = runNode([...args, '--target', repo], { cwd: repo, timeout: 60000 });
+      assert.equal(r.status, 0, `${label}: ${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, /ZCode hooks：disabled/, label);
+      assert.doesNotMatch(r.stdout, /ZCode hooks：created|ZCode hooks：merged/, label);
+      assert.equal(read(repo, '.zcode/config.json'), userText, `${label} 不应写 Trail hooks，也不应改写用户 hooks`);
+      const manifest = JSON.parse(read(repo, '.trail/.install-manifest.json'));
+      assert.deepEqual(manifest.hosts, ['zcode', 'dsh'], `${label} 追加 dsh 不删除已有 zcode`);
+      assert.equal(manifest.zcodeHooks, false, label);
+    } finally {
+      cleanup(repo);
+    }
+  }
+
+  // 显式 --no-zcode-hooks 仍优先：--zcode 自动合并规则不会覆盖它。
+  const repoExplicit = makeRepo();
+  try {
+    write(repoExplicit, '.zcode/config.json', userText);
+    const r = runNode([BIN, 'init', '--zcode', '--no-zcode-hooks', '--target', repoExplicit], { cwd: repoExplicit, timeout: 60000 });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /ZCode hooks：disabled/);
+    assert.equal(read(repoExplicit, '.zcode/config.json'), userText);
+    assert.equal(JSON.parse(read(repoExplicit, '.trail/.install-manifest.json')).zcodeHooks, false);
+  } finally {
+    cleanup(repoExplicit);
+  }
+});
+
+test('评审返工 Minor：非 Git 目录 trail init dsh --dsh 报多余参数退出 2；init --uninstall / --update / --check --uninstall 统一拒绝且零写入', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-init-nongit-'));
+  try {
+    const cases = [
+      { args: ['init', 'dsh', '--dsh'], expect: /多余参数：dsh/ },
+      { args: ['init', 'dsh'], expect: /多余参数：dsh/ },
+      { args: ['init', '--uninstall'], expect: /--uninstall 不能与 --init 同时用/ },
+      { args: ['init', '--update'], expect: /--update 不能与 --init 同时用/ },
+      { args: ['init', '--check', '--uninstall'], expect: /--check 与 --uninstall 不能同时用/ },
+      { args: ['init', '--target', dir, 'dsh'], expect: /多余参数：dsh/ },
+    ];
+    for (const c of cases) {
+      const r = runNode([BIN, ...c.args], { cwd: dir, timeout: 60000, allowFail: true });
+      assert.equal(r.status, 2, `${c.args.join(' ')} 应退出 2：${r.stdout}\n${r.stderr}`);
+      assert.match(r.stderr, c.expect, c.args.join(' '));
+      assert.doesNotMatch(r.stdout + r.stderr, /目标不存在或不是目录|至少选择一个宿主/, `${c.args.join(' ')} 不应把 dsh 当目标目录，也不应报「至少选择一个宿主」`);
+      assert.deepEqual(fs.readdirSync(dir), [], `${c.args.join(' ')} 不应写入任何文件`);
+    }
+
+    const installHelp = runNode([path.join(KIT, 'install.mjs'), '--help']).stdout;
+    const binHelp = runNode([BIN, '--help']).stdout;
+    assert.match(installHelp, /不能与 --uninstall 同时用/);
+    assert.match(installHelp, /--uninstall \/ --update 不在 --init 下使用/);
+    assert.match(binHelp, /--uninstall \/ --update 不属于 trail init/);
+  } finally {
+    cleanup(dir);
+  }
 });

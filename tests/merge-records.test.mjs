@@ -63,7 +63,7 @@ function closeStandardInWorktree(wt, slug, title, env, file, content) {
 test('AC-5 两个 worktree 各自 close 后真实 git merge：journal union、NOW 不跟踪、owner 不入库', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const wtAlpha = path.join(repo, '.trail', 'worktrees', 'alpha');
     const wtBeta = path.join(repo, '.trail', 'worktrees', 'beta');
 
@@ -148,7 +148,7 @@ test('AC-4/AC-7 安装升级：旧项目 NOW.md 移出索引但文件保留；.g
   const repo = makeRepo();
   try {
     // 先按旧版本安装，再手动制造旧状态：NOW.md 被 Git 跟踪、没有 .gitattributes、.gitignore 是旧内容。
-    let r = runInstall(repo);
+    let r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const oldIgnore = '.backups/\n.tmp/\nworktrees/\n';
     write(repo, '.trail/.gitignore', oldIgnore);
@@ -172,7 +172,7 @@ test('AC-4/AC-7 安装升级：旧项目 NOW.md 移出索引但文件保留；.g
 
     // 正式升级：NOW.md 从索引移除、文件保留；.gitignore 升级（旧文件等于旧清单哈希，不算用户改动）；
     // .gitattributes 安装并进入清单。
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /NOW\.md 迁移：已从 Git 索引移除（文件保留/);
     assert.equal(git(repo, ['ls-files', '--', '.trail/NOW.md']).stdout.trim(), '', 'NOW.md 应移出 Git 索引');
@@ -200,7 +200,7 @@ test('AC-4/AC-7 安装升级：旧项目 NOW.md 移出索引但文件保留；.g
 
     // 重装幂等：不再迁移、不再复制/升级。
     const statusBefore = git(repo, ['status', '--porcelain']).stdout;
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /复制 0 · 升级 0 · 覆盖 0/);
     assert.doesNotMatch(r.stdout, /NOW\.md 迁移/);
@@ -209,7 +209,7 @@ test('AC-4/AC-7 安装升级：旧项目 NOW.md 移出索引但文件保留；.g
     // 用户改过 .trail/.gitignore：安装不悄悄覆盖；doctor 警告缺失忽略规则。
     const customIgnore = `${oldIgnore}# my custom ignore\nmy-local/\n`;
     write(repo, '.trail/.gitignore', customIgnore);
-    r = runInstall(repo, [], { allowFail: true });
+    r = runInstall(repo, ['--dsh', '--zcode'], { allowFail: true });
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stdout, /冲突 1/);
     assert.equal(read(repo, '.trail/.gitignore'), customIgnore, '用户改过的 .gitignore 必须保留');

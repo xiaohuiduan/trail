@@ -63,7 +63,7 @@ test('A1 新克隆在 core.autocrlf=true 下受管文本保持 LF（.gitattribut
     assert.match(eol, /i\/lf\s+w\/lf/);
 
     // 在 LF 新克隆里安装：清单写规范哈希，check 与 doctor 都通过。
-    const r = runInstall(ok);
+    const r = runInstall(ok, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const manifest = JSON.parse(read(ok, '.trail/.install-manifest.json'));
     assert.equal(manifest.files[sampleRel], sha256TextCanonical(sample));
@@ -82,7 +82,7 @@ test('A1 新克隆在 core.autocrlf=true 下受管文本保持 LF（.gitattribut
 test('A1 清单为 LF 规范哈希时，CRLF 用户项目经 --check、doctor 一致，重装按升级而非冲突', () => {
   const repo = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const manifestPath = '.trail/.install-manifest.json';
     const manifest = JSON.parse(read(repo, manifestPath));
     // 全部受管文本转成 CRLF，模拟 core.autocrlf=true 的已有用户项目经 Git 往返。
@@ -95,7 +95,7 @@ test('A1 清单为 LF 规范哈希时，CRLF 用户项目经 --check、doctor �
     assert.match(r.stdout, /受管文件 — \d+ 个与 manifest 一致/);
 
     // kit 内容没变：重装为「相同」，不因 CRLF 覆盖或报冲突。
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /复制 0 · 升级 0 · 覆盖 0/);
     assert.doesNotMatch(r.stdout, /冲突 \d/);
@@ -107,7 +107,7 @@ test('A1 清单为 LF 规范哈希时，CRLF 用户项目经 --check、doctor �
     write(repo, target, crlf(oldContent));
     manifest.files[target] = sha256TextCanonical(oldContent);
     writeManifest(repo, manifest);
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /升级 1/);
     assert.doesNotMatch(r.stdout, /冲突 \d/);
@@ -124,7 +124,7 @@ test('A1 旧清单的原始字节哈希（CRLF/LF）仍被识别，升级与卸�
   const repo = makeRepo();
   const repo2 = makeRepo();
   try {
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     const manifestPath = '.trail/.install-manifest.json';
     const manifest = JSON.parse(read(repo, manifestPath));
     const target = '.agents/skills/trail-think/SKILL.md';
@@ -149,7 +149,7 @@ test('A1 旧清单的原始字节哈希（CRLF/LF）仍被识别，升级与卸�
     assert.equal(runTrail(repo, ['doctor']).status, 0);
 
     // 3) 正常重装识别为升级而不是冲突。
-    r = runInstall(repo);
+    r = runInstall(repo, ['--dsh', '--zcode']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /升级 1/);
     assert.doesNotMatch(r.stdout, /冲突 \d/);
@@ -171,7 +171,7 @@ test('A1 旧清单的原始字节哈希（CRLF/LF）仍被识别，升级与卸�
     assert.equal(exists(repo, target), false, '旧清单哈希匹配的 CRLF 受管文件应被卸载');
 
     // 6) 真正改动内容仍被识别：换行容忍不能掩盖用户修改。
-    installRepo(repo2);
+    installRepo(repo2, { extra: ['--dsh', '--zcode'] });
     const m3Path = '.trail/.install-manifest.json';
     const m3 = JSON.parse(read(repo2, m3Path));
     const t2 = '.agents/skills/trail-think/SKILL.md';
@@ -179,7 +179,7 @@ test('A1 旧清单的原始字节哈希（CRLF/LF）仍被识别，升级与卸�
     r = runInstall(repo2, ['--check'], { allowFail: true });
     assert.equal(r.status, 1);
     assert.match(r.stdout, /不一致/);
-    r = runInstall(repo2, [], { allowFail: true });
+    r = runInstall(repo2, ['--dsh', '--zcode'], { allowFail: true });
     assert.equal(r.status, 1);
     assert.match(r.stdout, /冲突 1/);
     assert.equal(JSON.parse(read(repo2, m3Path)).files[t2], m3.files[t2]);
@@ -205,7 +205,7 @@ test('A1 非文本日志哈希保持原始字节：sha256File 不被换行归一
     assert.equal(matchesManagedHash(a, sha256(lfText)), true, '旧清单 LF 哈希应兼容 CRLF 文本');
     assert.equal(matchesManagedHash(a, sha256('other')), false);
 
-    installRepo(repo);
+    installRepo(repo, { extra: ['--dsh', '--zcode'] });
     runTrail(repo, ['new', 'log-hash', '--title', '日志哈希']);
     const id = activeTaskId(repo);
     writeBrief(repo, id);

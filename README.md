@@ -21,9 +21,8 @@ trail --version
 
 # 在目标 Git 仓库根目录初始化
 cd <你的项目>
-trail init                               # 交互终端里用方向键 + 空格选择宿主；非交互默认 dsh + zcode
-# 或直接用参数指定宿主：
-trail init --host claude --host codex
+trail init --dsh                         # 用规范宿主开关选择宿主，可组合：--dsh --codex
+# 或在交互终端里运行 trail init，用方向键 + 空格选择宿主（非交互必须给开关）
 git add -A && git commit -m "chore: install trail"
 
 # 自检
@@ -31,8 +30,8 @@ trail doctor
 ```
 
 - `trail init` 会安装 `.trail/` 运行时与模板、共享的 10 个技能（`.agents/skills/trail-*`）；再按所选宿主安装：宿主技能目录（Claude Code / OpenCode / Trae / CodeBuddy / Qoder / MiniMax Code / OMP）、Claude 规则 `.claude/rules/trail.md`、自动 hook/插件/扩展，以及仅在选择 ZCode 时的 `.zcode/commands/trail-*.md` 与三个子代理定义（`trail-builder` / `trail-checker` / `trail-reviewer`）。
-- `--host <id>`（可重复/逗号分隔，支持别名）选择宿主；首次只装所选宿主，已安装宿主追加不删除；`--dsh` / `--zcode` 是旧别名（`--dsh` 仍不写 ZCode hooks）。`--no-hooks` 跳过全部自动 hook，`--no-zcode-hooks` 只跳过 ZCode；宿主清单、hook 事件与信任步骤见下方「支持的宿主与自动 hook」。
-- **交互式选择：** 从本仓库当前源码或包含本次改动的新版安装后，在真实终端（stdin 与 stdout 都是 TTY）里运行 `trail init`，且没有用 `--host` / `--dsh` / `--zcode` 指定宿主时，会列出全部 12 个宿主：上下方向键移动，空格勾选/取消，回车确认，`Ctrl+C`（或 Esc）取消。首次默认勾选 `dsh` 与 `zcode`；重新初始化时已安装宿主会预选并保留（空格不会取消，要移除先在项目目录运行 `trail uninstall` 卸载再重装）。空选会提示并留在选择框；取消或输入结束（EOF）不写入任何文件，取消退出码 130。非交互环境（管道、CI、Agent 调用）、`--dry-run`、`--check`、`--uninstall`、`--update`、`--help` 不进入选择框，仍按默认 `dsh + zcode` 或参数安装。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非用 `--host` / `--dsh` / `--zcode` 指定宿主）。选择框不引入任何 npm 依赖，Windows PowerShell 与类 Unix 终端都使用同一套方向键 / 空格 / 回车实现；退出时恢复终端原始模式。
+- 宿主只能通过规范开关选择，可任意组合：`--dsh`、`--zcode`、`--claude-code`、`--codex`、`--opencode`、`--trae`、`--codebuddy`、`--qoder`、`--minimax`、`--pi`、`--omp`、`--kimi`（例如 `trail init --dsh`、`trail init --codex`、`trail init --dsh --codex`）。没有默认宿主：首次安装只装所选宿主的专属文件，已安装宿主追加不删除；不接受 `--host <id>`、宿主别名开关（如 `--claude`、`--mcode`）、位置参数或 `trail --init`。`--no-hooks` 跳过全部自动 hook，`--no-zcode-hooks` 只跳过 ZCode；规范 `--zcode`（含 `--dsh --zcode`）仍自动合并目标已有的非 Trail ZCode hooks，只给 `--dsh` 而不给 `--zcode` 时跳过 ZCode hooks；宿主清单、hook 事件与信任步骤见下方「支持的宿主与自动 hook」。
+- **交互式选择：** 在真实终端（stdin 与 stdout 都是 TTY）里运行 `trail init` 且没有给任何宿主开关时，会列出全部 12 个宿主：上下方向键移动，空格勾选/取消，回车确认，`Ctrl+C`（或 Esc）取消。首次安装全部不勾选、没有「默认」标记，必须用空格勾选至少一个再回车；重新初始化时已安装宿主会预选并保留（空格不会取消，要移除先在项目目录运行 `trail uninstall` 卸载再重装）。空选会提示并留在选择框；取消或输入结束（EOF）不写入任何文件，取消退出码 130。非交互环境（管道、CI、Agent 调用）或 `--dry-run` 没有给宿主开关时直接报错并以退出码 2 结束（提示至少选择一个宿主并给出 `--dsh` / `--codex` 示例），不写任何文件；`--dry-run`、`--check`、`--help` 不进入选择框。`--check` 只读检查，不能与 `--uninstall` 同时用（互斥，退出 2、不写文件）。`--uninstall` / `--update` 不属于 `trail init`（卸载用 `trail uninstall`，刷新受管文件用 `trail update`；与 init 同用会退出 2 且不写任何文件）。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非给了宿主开关）。旧安装清单没有 `hosts` 字段时继续按 `dsh + zcode` 兼容处理，不改变已有项目；选择框不引入任何 npm 依赖，Windows PowerShell 与类 Unix 终端都使用同一套方向键 / 空格 / 回车实现；退出时恢复终端原始模式。
 - 安装器保留你的 `.trail/voice.md`、`.trail/voice-examples.md`、`.trail/INDEX.md`、`.trail/config.json` 与 `AGENTS.md` 块外内容；升级时只覆盖未被你改动过的受管文件。
 - 首次生成的 `.trail/config.json` 里 `checks` 是空数组：检查命令需手动配置，`trail init` 不会从 `package.json` 自动识别；已有配置保持原样。`trail new` 创建成功后会再警告一次空的 `checks`（不阻止创建），可先配置或临时用 `trail verify --cmd "..."`。
 - `--worktree` 是显式高级选项：工作区脏时默认先请用户 commit/stash（或显式 `--allow-dirty`）；`--worktree` 由 Trail 自己调用 Git 从 HEAD 在 `.trail/worktrees/<slug>/` 建独立 worktree/分支（不依赖宿主工具的 worktree 能力），之后要在该目录里工作，不会自动合并或清理。一个工作区一次只允许一个活跃任务；其他工作区有任务是正常并行状态。主根运行 `next` / `resume`、自动 hook 与 `NOW.md` 会发现所有已注册工作区（主工作树、`.trail/worktrees/*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录。同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令；合并后主工作树用 `trail cleanup` 安全清理已归档、干净、已合入的 Trail worktree。
@@ -40,7 +39,7 @@ trail doctor
 
 ### 支持的宿主与自动 hook
 
-共 12 个宿主。`--host <id>` 可重复或逗号分隔（支持别名）；共享 `.agents/skills/trail-*` 始终安装，再按所选宿主写专属文件。未选中的宿主不写专属文件或 hook。
+共 12 个宿主。用规范宿主开关 `--<id>` 选择一个或多个宿主（如 `--claude-code --codex`），开关里的 id 就是下表括号里的规范 id；共享 `.agents/skills/trail-*` 始终安装，再按所选宿主写专属文件。未选中的宿主不写专属文件或 hook。
 
 | 宿主（id / 别名） | 支持层级与技能 | 自动 hook（项目级） | 事件 | 需要你在宿主里完成 |
 |---|---|---|---|---|
@@ -57,7 +56,7 @@ trail doctor
 | Oh My Pi（`omp`；别名 `oh-my-pi`、`ohmy-pi`） | `.omp/skills/trail-*` + 共享技能 | 扩展 `.omp/extensions/trail/index.ts`（宿主自动发现，无设置文件） | 同 Pi（`before_agent_start` + 上述重置事件） | 按 OMP 的扩展发现/确认提示确认扩展 |
 | OpenCode（`opencode`；别名 `open-code`） | `.opencode/skills/trail-*` + 共享技能 | V2 插件 `.opencode/plugins/trail/index.js`；`.opencode/package.json` 确保 `"type":"module"`（不添加 `@opencode-ai/plugin` 依赖） | 每个模型请求的 `context`：每个会话首次续接卡，后续面包屑 | OpenCode 自动加载 V2 插件；**只覆盖 V2 插件协议，不支持 V1 旧插件** |
 
-- **安装选择：** `trail init --host claude --host codex` 或 `--host claude,codex` 首次只装所选宿主；`--dsh` / `--zcode` 仍可用（等价于选择 `dsh` / `zcode`，显式指定时只装所选宿主专属文件；`--dsh` 仍不写 ZCode hooks）。无参数首次安装仍默认 `dsh` + `zcode`。已安装宿主可追加：运行 `--host <id>` 不删除已有技能/规则/hook；移除宿主用 `trail uninstall` 卸载后重装。`--no-hooks` 跳过全部自动 hook 安装（ZCode、6 个 JSON 宿主、Pi/OMP/OpenCode 扩展与插件、OpenCode package 修改都跳过；已有 Trail 注册不删除）；`--no-zcode-hooks` 只跳过 ZCode；`--with-zcode-hooks` 仍只控制是否合并已有非 Trail 的 ZCode hooks。宿主注册表在 `.trail/lib/hosts.mjs`。安装器不会修改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置，也不替你授予 hook 信任或启用开关。
+- **安装选择：** `trail init --claude-code --codex` 首次只装所选宿主；没有默认宿主，非交互或 `--dry-run` 未给宿主开关会报错退出 2，交互终端不给开关则首次全部不勾选、必须勾选至少一个。已安装宿主可追加：再运行 `trail init --<宿主>` 只追加新宿主，不删除已有技能/规则/hook；移除宿主用 `trail uninstall` 卸载后重装。`--no-hooks` 跳过全部自动 hook 安装（ZCode、6 个 JSON 宿主、Pi/OMP/OpenCode 扩展与插件、OpenCode package 修改都跳过；已有 Trail 注册不删除）；`--no-zcode-hooks` 只跳过 ZCode；`--with-zcode-hooks` 仍只控制是否合并已有非 Trail 的 ZCode hooks，规范 `--zcode`（含 `--dsh --zcode`）按既有行为自动合并，只给 `--dsh` 而不给 `--zcode` 时跳过 ZCode hooks。宿主注册表在 `.trail/lib/hosts.mjs`；别名只保留在注册表里供 hook 脚本识别，`trail init` 不接受别名开关。安装器不会修改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置，也不替你授予 hook 信任或启用开关。
 - **hook 行为：** `SessionStart` 仅在存在 Trail 历史时输出紧凑续接卡（≤2000 字；无活跃任务但有历史时给短空闲卡；无历史静默）；`UserPromptSubmit` / 后续请求输出面包屑；扩展/插件按会话首次/后续切分，并在会话切换/压缩/清空后重置。所有 hook 只读、异常静默退出 0、不写任务/证据/owner/NOW/journal，不解析子代理或聊天历史，也不把其他会话的任务当本会话当前任务。JSON 宿主统一输出 `{ "hookSpecificOutput": { "hookEventName", "additionalContext" } }`；Pi/OMP/OpenCode 注入纯文本 `<trail-context>…</trail-context>` 并替换旧 Trail 块。
 - **配置合并与卸载：** JSON 宿主（Claude Code / Codex / Trae / CodeBuddy / Qoder / MiniMax Code）只向目标事件追加 Trail 条目，保留用户其它键、hooks、matcher、权限与空数组；重复安装不重复注册；非法 JSON/结构不符/版本冲突时跳过该宿主 hook 并在安装输出警告，不破坏原文件（基础安装继续）。Pi `.pi/settings.json` 保留 `prompts` 等键；OpenCode `.opencode/package.json` 仅在 `type` 为空/缺省时补 `module`，`commonjs` 或非法 JSON 时跳过 V2 插件并提示。`trail uninstall`（等价于安装器的 `--uninstall`）移除受管文件、AGENTS 块、各宿主 Trail hook 条目、Pi 注册、OpenCode 插件与由 Trail 添加的 `type`，删除仅含 Trail 条目的配置文件（含 Trail 创建的 `.zcode/config.json`），保留用户设置、任务记录与 `.trail/` 数据。
 - **会话身份自动识别**（优先级从高到低；原始值不落盘、不输出，只存 SHA-256 前 16 位；旧 owner 文件只按会话哈希匹配）：
@@ -102,7 +101,7 @@ trail update --create-new       # 为冲突文件写 <文件>.new 副本
 trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调用方模板刷新
 ```
 
-- **`trail upgrade`** 只升级本机 npm 全局安装的 `@trail-workflow/trail`，在项目外也可用。`--tag <tag|版本>` 默认 `latest`，只允许字母、数字、点、连字符和下划线（`[A-Za-z0-9._-]`），非法值直接报错并以退出码 2 结束，不调用 npm；`--dry-run` 只打印 `npm install -g @trail-workflow/trail@<tag>`，不实际调用 npm、退出码 0。真实执行时按 npm 退出码返回（npm 不在 PATH 或失败时退出 1，并打印原因与下一步），不修改任何项目文件。这是 npm 全局安装；若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。升级失败不影响现有 CLI。
+- **`trail upgrade`** 只升级本机 npm 全局安装的 `@trail-workflow/trail`，在项目外也可用。`--tag <tag|版本>` 默认 `latest`，只允许字母、数字、点、连字符和下划线（`[A-Za-z0-9._-]`），非法值直接报错并以退出码 2 结束，不调用 npm；`--dry-run` 只打印 `npm install -g @trail-workflow/trail@<tag>`，不实际调用 npm、不读取版本号、退出码 0。真实升级成功后读取 npm 全局安装的包版本并显示实际版本号，例如 `✓ 已更新全局 CLI：@trail-workflow/trail@latest（版本 1.2.3）`，保留第二行 npm 全局安装说明。升级成功但版本号读取失败时仍以退出码 0 结束，追加提示「未能读取当前安装版本，可运行 trail --version 确认」，不猜测版本号。真实执行时按 npm 退出码返回（npm 不在 PATH 或失败时退出 1，并打印原因与下一步；升级失败不读取版本号），不修改任何项目文件。这是 npm 全局安装；若你用 pnpm/yarn/bun 全局安装，可能升级到另一份 npm 全局副本。升级失败不影响现有 CLI。
 - **`trail update`** 只由全局 CLI 提供，项目内 `.trail/trail.mjs` 没有 `update` 子命令。它从当前目录（子目录也行）找到 Git 仓库根，确认存在 `.trail/trail.mjs` 与 `.trail/.install-manifest.json`，否则以退出码 1 报错并提示先 `trail init`。当前目录不在 Git 仓库里同样报错退出 1。`trail update --help` 在项目外也可用。
 - **刷新规则**：只处理 `install.mjs` 的受管文件清单（`collectManaged`），沿用清单 `hosts`（旧清单缺 `hosts` 时按 `dsh` + `zcode` 兼容，不改写宿主集合）；不刷新宿主 hook 配置/注册，不装/卸宿主。自动扩展/插件型 hook 资产（如 OMP/Pi 扩展、OpenCode 插件）只在清单的 `hookFiles` 已记录该文件（旧清单没有 `hookFiles` 时看 `files` 是否登记过）时才升级，安装时被 `--no-hooks` 或因冲突跳过、从未安装的资产不会被补装。未改过的受管文件自动升级到调用方模板；清单中缺失的受管文件补装（不区分是否用户主动删除）；模板源与目标同一文件的 self 情形（本仓库自举）不改动也不报冲突；LF 规范哈希保证 CRLF 工作区不误报冲突。用户文件（`voice.md`、`INDEX.md`、`config.json`、任务记录、journal、archive 等）始终保留。清单里已有但当前模板不再包含的旧文件不删除，只在输出中提示。
 - **冲突与备份**：用户改过的受管文件算冲突。交互终端（stdin 与 stdout 都是 TTY 且未给冲突标志）逐个询问 `[y]` 覆盖 / `[s]` 跳过 / `[n]` 写 `.new` 副本 / `[a]` 应用到剩余全部；输入不合法重新询问，EOF 按跳过处理。非交互且未给冲突标志时跳过全部冲突、不阻塞等待输入，并以退出码 1 结束，提示可用标志。`--force` / `--skip-all` / `--create-new` 互斥，同时传入多个是参数错误，退出码 2。覆盖（含自动升级写入前）把原文件备份到 `.trail/.backups/`（文件名带 `.update-`）；`.new` 内容等于调用方模板，原文件与清单哈希不变；若 `<文件>.new` 已存在则不覆盖、保留上次的对比副本并提示；`.new` 与跳过的冲突都会让退出码为 1（仍有未解决冲突）。被跳过或写 `.new` 的冲突不会把新哈希写进 manifest，下次运行仍会提示。
@@ -205,8 +204,8 @@ node .trail/trail.mjs close <id> --type feat
 
 | 命令 | 作用 |
 |---|---|
-| `trail init` | 在目标 Git 仓库安装 Trail；交互终端且未用参数指定宿主时显示 12 个宿主的多选选择框（方向键 + 空格 + 回车，`Ctrl+C` 取消不写文件）；也可用 `--host` 指定一个或多个宿主（可重复/逗号分隔，别名见「支持的宿主与自动 hook」）；非交互默认 `dsh + zcode`；支持旧 Trellis 检测与迁移 |
-| `trail upgrade [--tag <tag\|版本>] [--dry-run]` | 只升级本机 npm 全局安装的 `@trail-workflow/trail`（默认 `@latest`），不改项目文件；`--tag` 只允许 `[A-Za-z0-9._-]`，`--dry-run` 只打印将执行的 npm 命令且不调用 npm |
+| `trail init` | 在目标 Git 仓库安装 Trail；用规范宿主开关 `--dsh`、`--codex` 等选择一个或多个宿主（可任意组合，没有默认宿主）；交互终端且未给宿主开关时显示 12 个宿主的多选选择框（首次全部不勾选，方向键 + 空格 + 回车，`Ctrl+C` / Esc 取消不写文件）；非交互或 `--dry-run` 没给宿主开关时报错退出 2 且不写文件；支持旧 Trellis 检测与迁移 |
+| `trail upgrade [--tag <tag\|版本>] [--dry-run]` | 只升级本机 npm 全局安装的 `@trail-workflow/trail`（默认 `@latest`），不改项目文件；升级成功后打印实际版本号，读取失败时提示运行 `trail --version` 确认；`--tag` 只允许 `[A-Za-z0-9._-]`，`--dry-run` 只打印将执行的 npm 命令且不调用 npm、不读取版本号 |
 | `trail update [--dry-run] [--force \| --skip-all \| --create-new] [--allow-downgrade]` | 全局 CLI 提供：用调用方 CLI 自带模板刷新当前已安装 Trail 的 Git 项目；受管文件自动升级、冲突按交互（覆盖/跳过/写 `.new`/应用到全部）或非交互标志处理；`--dry-run` 只预览；不降级（除非 `--allow-downgrade`）；详见「更新与升级」 |
 | `trail uninstall [--target <目录>] [--force] [--dry-run]` | 全局 CLI 提供：从当前 Git 项目（或 `--target` 指定的项目根）卸载 Trail 的受管文件、AGENTS 块与各宿主 Trail hooks/扩展/插件注册；默认目标为当前 Git 仓库根（子目录也可以）；保留 `.trail/` 任务记录、journal 与配置；`--force` 连被改过的受管文件一起删，`--dry-run` 只预览不写文件；详见「安装器与升级」 |
 | `new <slug> --title "…"` | 建任务并生成简报与检查骨架；支持 `--tier standard\|deep`、`--allow-dirty`，以及显式高级选项 `--worktree`（**由 Trail 自己调用 Git** 从 HEAD 建独立 worktree/分支，不依赖宿主工具，之后在该目录工作，不自动合并/清理）；其他工作区有任务时可并行，同一工作区已有活跃任务时拒绝并给出可照抄的 `--worktree` 命令；已识别会话最多一个未归档任务；`checks` 为空时警告但不阻止 |
