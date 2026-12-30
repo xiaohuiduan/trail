@@ -37,7 +37,7 @@ function commitAll(repo, message) {
 /** 一个真实的最小 Trail 已安装仓库：主分支 main 有干净基线。 */
 function makeBase() {
   const repo = makeRepo();
-  installRepo(repo);
+  installRepo(repo, { extra: ['--dsh', '--zcode'] });
   return repo;
 }
 
