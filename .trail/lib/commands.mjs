@@ -102,6 +102,8 @@ import {
 import { evaluateNext, formatNext } from './next.mjs';
 import { cmdPanel, panelHelpText } from './panel.mjs';
 export { cmdPanel };
+import { cmdMerge, mergeHelpText } from './merge.mjs';
+export { cmdMerge };
 import { getHost, listHostIds } from './hosts.mjs';
 import { inspectHostHook, hookTrustHint } from './hooks.mjs';
 
@@ -162,6 +164,15 @@ export function helpText() {
   cleanup [--dry-run] [slug...]
       只在主工作树运行：清理 .trail/worktrees/<slug> 下由 Trail 创建、任务已归档、worktree 干净、分支 trail/<slug> 已合入主工作树当前分支且未 locked 的 linked worktree
       顺序为先 git worktree remove（不带 --force）再 git branch -d trail/<slug>；不满足条件跳过并给出原因，--dry-run 只列出，不删归档/journal/任务记录，不提供强制删除
+  merge <slug> [--continue | --abort | --status [--json]]
+               [--allow-test-changes --user-confirmed "<用户明确确认的原话>"]
+      安全合并已收尾的 Trail worktree 任务（来源分支 trail/<slug>）到主工作树当前分支；只在主工作树运行；先查任务归档/来源与主工作树干净/分支与提交关系/非空检查配置
+      在 Git 公共目录 trail-merge/worktree 建隔离 detached worktree：先对主分支当前提交跑冻结的基线检查，再试合并（--no-ff --no-edit）；冲突不自动选择/提交，停在隔离区
+      合并后完整重跑冻结基线清单与合并后配置检查（不得删除/放宽基线检查），全部通过且主分支/来源分支未移动、主工作树干净、隔离区干净且候选完整才 git merge --ff-only
+      既有测试文件与检查入口（tests/、*.test.*、*.spec.*、package.json、lockfile、Makefile、运行器配置、CI workflow、scripts/*test* 等）按主分支/来源内容哈希冻结（--status --json 的 testState 可查）：候选修改、删除或改名默认拒绝并列出文件；新增测试与普通业务源码变更允许
+      修改既有测试/检查入口只有用户明确确认原话后，才用 --allow-test-changes --user-confirmed "<原话>"（两参数必须成对，单给 --allow-test-changes 拒绝）留痕放行；确认只绑定当前列出的路径与哈希，新增改动需重新确认
+      冲突或回归时在隔离 worktree 修复并提交后 --continue 重验；--abort 丢弃隔离区与状态（含过期锁）；--status [--json] 只读查看；锁被占用/重复发起/已合并均拒绝；成功后运行 trail cleanup
+      修改测试或检查配置前先取得用户确认并重新批准；不自动解决冲突、不删除或跳过既有检查/测试，不把 --allow-test-changes 当默认选项；详见 trail merge --help
   approve [id] --note "用户原话"
       用户明确批准简报后写入批准时间与范围摘要（approved_scope）；--note 必填且去空白后非空（照录原话，只是协作记录，不证明身份）；standard/deep 收尾硬门之一
       批准后改了 brief（Deep 还含 design/plan）须请用户重新确认，再带新 --note 重新批准；原样重复批准被拒
@@ -242,6 +253,7 @@ export function helpText() {
   .trail/journal/YYYY-MM.md           追加式短记录
   .trail/.gitattributes               journal/*.md merge=union（受管）
   .trail/.runtime/owners/<id>.json    本机会话归属（不提交）
+  <git common dir>/trail-merge/       trail merge 的锁、状态、检查日志与隔离 worktree（不提交，成功或 --abort 后回收隔离区）
   .trail/NOW.md                       本机自动生成的派生缓存，不提交；不要手改
   .trail/voice.md                     语气契约；写 brief/journal/ADR 前必读
   .trail/INDEX.md                     项目知识目录（去哪儿找什么）
@@ -259,6 +271,10 @@ export function helpText() {
   node .trail/trail.mjs close --quick --title "按钮文案改为保存" --why "与设计稿一致" --what "改 src/App.vue 按钮文案" --verify "npm test — 12 passed"
   node .trail/trail.mjs claim 2026-12-23-add-tag-filter
   node .trail/trail.mjs cleanup --dry-run
+  node .trail/trail.mjs merge add-tag-filter
+  node .trail/trail.mjs merge add-tag-filter --continue
+  node .trail/trail.mjs merge add-tag-filter --status --json
+  node .trail/trail.mjs merge add-tag-filter --abort
   node .trail/trail.mjs resume
   node .trail/trail.mjs next
   node .trail/trail.mjs recall 按标签筛选
@@ -380,7 +396,7 @@ export function cmdNew(root, argv) {
     console.log(`  worktree：${rel(root, taskRoot)} · 分支 ${worktreeBranch}（主工作区未动）`);
     console.log(`  目录：${rel(root, path.join(taskRoot, '.trail', 'tasks', task.id))}/`);
     console.log(`  之后请在该 worktree 里工作：cd "${taskRoot}"，再运行 node .trail/trail.mjs ...`);
-    console.log(`  收尾合并：在该 worktree 内 trail close 后合并分支（普通 git merge），再在主工作树运行 node .trail/trail.mjs cleanup 清理该 worktree 与已合入分支。`);
+    console.log(`  收尾合并：在该 worktree 内 trail close 后，到主工作树运行 node .trail/trail.mjs merge ${slug}（隔离 worktree 里做基线/合并后检查，全部通过才快进主分支），成功后再运行 node .trail/trail.mjs cleanup ${slug} 清理该 worktree 与已合入分支。`);
   } else {
     console.log(`  目录：.trail/tasks/${task.id}/`);
   }
@@ -426,6 +442,11 @@ export function cmdClaim(root, argv) {
   return 0;
 }
 
+export function cmdMergeHelp() {
+  console.log(mergeHelpText());
+  return 0;
+}
+
 export function cmdCleanup(root, argv) {
   const { flags, positionals } = parseArgs(argv, {
     'dry-run': { type: 'boolean' },
@@ -436,6 +457,7 @@ export function cmdCleanup(root, argv) {
     console.log('只在主工作树运行；只处理 .trail/worktrees/<slug> 下由 Trail 调用 Git 创建且已注册的 linked worktree。');
     console.log('条件：任务已归档且无活跃任务、工作区干净、分支 trail/<slug> 已合入主工作树当前分支、未 locked、目录存在。');
     console.log('先 git worktree remove（不带 --force）确认成功后 git branch -d trail/<slug>；不满足条件跳过并说明原因，不删归档/journal/任务记录，不提供强制删除。');
+    console.log('合并已收尾的 worktree 任务优先用 trail merge <slug>（隔离 worktree 里先跑基线检查与合并后检查，全部通过才快进主分支）。');
     return 0;
   }
   ensureGitRepo(root);
@@ -1103,7 +1125,7 @@ function closeTask(root, flags, idArg) {
       /* ignore */
     }
     console.log(
-      `  你在 linked worktree 中收尾${branch && branch !== '(unknown)' ? `（分支 ${branch}）` : ''}：把该分支合并进主工作树当前分支后，到主工作树运行 \`node .trail/trail.mjs cleanup --dry-run\` 查看，再运行 \`node .trail/trail.mjs cleanup\` 删除这个 worktree 和已合并分支。`,
+      `  你在 linked worktree 中收尾${branch && branch !== '(unknown)' ? `（分支 ${branch}）` : ''}：先到主工作树运行 \`node .trail/trail.mjs merge <slug>\` 安全合并（隔离 worktree 里跑基线检查与合并后检查，全部通过才快进主分支），成功后运行 \`node .trail/trail.mjs cleanup --dry-run\` 查看，再运行 \`node .trail/trail.mjs cleanup\` 删除这个 worktree 和已合并分支。`,
     );
   }
   return 0;
