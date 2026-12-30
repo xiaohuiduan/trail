@@ -73,7 +73,19 @@ function helpText() {
       --dry-run 只列出将移除的内容不写任何文件。在已全局安装 trail 的项目目录可直接运行。
 
 任务命令（在已安装 Trail 的项目内或子目录运行，会转交给项目的 .trail/trail.mjs）：
-  new、approve、checkpoint、verify、review、close、next、resume、recall、status、doctor、panel
+  new、approve、checkpoint、verify、review、close、next、resume、recall、status、doctor、panel、cleanup、merge
+
+  trail merge <slug> [--continue | --abort | --status [--json]]
+             [--allow-test-changes --user-confirmed "<用户明确确认的原话>"]
+    只在主工作树运行：安全合并已收尾的 Trail worktree 任务（trail/<slug>）到主分支。
+    在 Git 公共目录 trail-merge/worktree 的隔离 worktree 先跑主分支基线检查，再试合并并完整重跑
+    冻结基线检查与合并后配置检查；全部通过且主分支/来源分支未移动、主工作树干净、隔离区干净
+    才 git merge --ff-only。冲突或回归停在隔离区，修复并提交后用 --continue 重验，--abort
+    丢弃隔离结果（不碰主分支、来源分支或其它 worktree）；不自动解决冲突，不删除或放宽既有检查。
+    既有测试文件与检查入口（package.json、lockfile、Makefile、运行器配置、CI、scripts/*test*）按主分支/来源内容哈希冻结：修改/删除/改名默认拒绝并列出文件；新增测试与普通业务源码变更允许；
+    修改既有测试必须由用户明确确认原话，并成对传 --allow-test-changes --user-confirmed "<原话>"
+    留痕放行（只对当前列出的路径与哈希生效）。--status --json 的 testState 显示测试文件差异与确认。
+    成功后到主工作树运行 trail cleanup <slug> 清理来源 worktree 与已合入分支；详见 trail merge --help。
 
   panel 任务面板（只读，默认只读当前仓库；支持多仓库与 worktree，归档任务按最终门禁展示）：
     trail panel [--json] [--repos <目录>...] [--all-repos] [--add-repo <目录>...]
@@ -98,6 +110,8 @@ function helpText() {
   trail new add-tag-filter --title "加标签筛选"
   trail next
   trail resume
+  trail merge add-tag-filter
+  trail cleanup add-tag-filter
   trail upgrade --dry-run
   trail update --dry-run
 `;
