@@ -36,16 +36,18 @@ export function writeText(file, content) {
   fs.writeFileSync(file, content, 'utf8');
 }
 
-/** 先写临时文件再 rename，避免半截文件。 */
+/** 先写临时文件再 rename，避免半截文件；写/改名任一阶段失败都清理临时文件（点开头，便于识别为临时文件）。 */
 export function writeTextAtomic(file, content) {
   ensureDir(path.dirname(file));
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, content, 'utf8');
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.tmp-${process.pid}-${Date.now()}`);
+  let written = false;
   try {
+    fs.writeFileSync(tmp, content, 'utf8');
+    written = true;
     fs.renameSync(tmp, file);
   } catch (err) {
     try {
-      fs.unlinkSync(tmp);
+      if (written || exists(tmp)) fs.unlinkSync(tmp);
     } catch {
       /* ignore */
     }
