@@ -201,7 +201,8 @@ export function helpText() {
   doctor            自检安装、技能、AGENTS 块、配置、hook、归属文件、NOW.md 跟踪与 Git 忽略/合并属性，以及各工作区活跃任务（多工作区各有任务是正常状态）
   panel             只读任务面板：一屏查看任务状态与门禁；--json 输出数据，--port 启动本机网页服务
       用法：trail panel [--json] [--repos <目录>...] [--all-repos] [--add-repo <目录>...] [--remove-repo <目录>...] [--list-repos] [--port <端口>] [--index <文件>]
-      只读：不修改任务记录、证据、journal、NOW.md 或 owner；只有 --add-repo / --remove-repo 写索引文件（默认 ~/.trail/panel-repos.json）
+      只读：不修改任务记录、证据、journal、NOW.md 或 owner；只有 --add-repo / --remove-repo 写索引文件（默认 ~/.trail/panel-repos.json）；
+      另有 trail init 安装成功时自动登记目标仓库的主工作树根（同一索引；--dry-run / --check / 失败 / uninstall / update 不写）
       --json：stdout 只输出一份 JSON（tasks/repos/summary/skipped/warnings/index）；--repos 可重复或逗号分隔（默认只读当前仓库的主工作树与已注册 worktree）
       --all-repos：读取索引内全部仓库（索引缺失/损坏时返回空任务并在 warnings 说明，不崩）
       --add-repo <目录>：登记仓库到索引（绝对路径、去重）；--remove-repo <目录>：从索引移除（幂等）；损坏索引拒绝覆盖并退出 1
@@ -228,7 +229,8 @@ export function helpText() {
   --check 只读检查、不要求宿主开关；--uninstall / --update 不属于 trail init（分别用 trail uninstall / trail update，与 init 同用退出 2 且不写文件）。
   JSON 事件型：Claude Code / Codex / Trae / CodeBuddy / Qoder（SessionStart + UserPromptSubmit）、MiniMax Code（仅 SessionStart）；
   扩展/插件型：Pi / OMP（before_agent_start）、OpenCode V2（context）；DSH / Kimi Code 无项目级 hook；ZCode 保持现有 .zcode hooks。
-  信任/启用步骤与各宿主未实测范围见 README；安装器不改用户主目录配置。
+  信任/启用步骤与各宿主未实测范围见 README；安装器不改宿主的用户级配置（~/.claude、~/.codex 等），
+  只在 trail init 成功时写 Trail 自己的面板索引 ~/.trail/panel-repos.json（已登记不重复；损坏不覆盖，只警告并提示修复命令）。
   会话身份：TRAIL_SESSION_ID（显式）> DSH_SESSION_ID > ZCODE_SESSION_ID > CODEX_THREAD_ID > CLAUDE_CODE_SESSION_ID > CLAUDE_SESSION_ID；其它宿主只用显式 TRAIL_SESSION_ID。
 
 通用：

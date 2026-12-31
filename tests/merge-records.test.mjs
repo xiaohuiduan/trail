@@ -136,8 +136,9 @@ test('AC-5 两个 worktree 各自 close 后真实 git merge：journal union、NO
     const archiveRoot = path.join(repo, '.trail', 'archive');
     const archivedIds = fs
       .readdirSync(archiveRoot)
+      // 任务 ID 以日期开头（YYYY-MM-DD-<slug>）；不绑定具体年份，跨年后归档仍能找到。
       .flatMap((m) => fs.readdirSync(path.join(archiveRoot, m)))
-      .filter((n) => n.startsWith('2026-'));
+      .filter((n) => /^\d{4}-\d{2}-\d{2}-/.test(n));
     assert.ok(archivedIds.includes(a.id) && archivedIds.includes(b.id));
   } finally {
     cleanup(repo);
