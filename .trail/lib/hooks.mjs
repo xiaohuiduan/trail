@@ -457,7 +457,7 @@ export function hookTrustHint(hostOrId) {
       return 'OpenCode V2 自动加载 .opencode/plugins/trail/index.js（V1 不支持）';
     case 'dsh':
     case 'kimi':
-      return '无项目级 hook；不写入用户主目录配置';
+      return '无项目级 hook；不写入宿主的用户级配置';
     default:
       return '';
   }

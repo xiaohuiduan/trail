@@ -27,7 +27,7 @@ cd <你的项目>
 trail init --dsh
 ```
 
-`trail init` 会写入 `.trail/`（运行时、模板、配置、任务与 journal 目录）和共享的 10 个 skill（`.agents/skills/trail-*`），再按所选宿主写入宿主界面里的技能目录、规则、项目级 hooks、扩展或插件。
+`trail init` 会写入 `.trail/`（运行时、模板、配置、任务与 journal 目录）和共享的 10 个 skill（`.agents/skills/trail-*`），再按所选宿主写入宿主界面里的技能目录、规则、项目级 hooks、扩展或插件。安装成功（退出码 0）后，它还会把目标仓库的主工作树根登记到面板索引 `~/.trail/panel-repos.json`，这样 `trail panel` 和 DSH 的 Trail 面板马上就能看到这个项目；已登记不重复写，索引损坏不覆盖，失败只警告不改退出码。
 
 ### 交互式选择宿主
 
@@ -50,7 +50,7 @@ trail init --dsh --codex
 
 宿主只能通过 12 个规范开关选择，可任意组合：`--dsh`、`--zcode`、`--claude-code`、`--codex`、`--opencode`、`--trae`、`--codebuddy`、`--qoder`、`--minimax`、`--pi`、`--omp`、`--kimi`。没有默认宿主：首次安装只装所选宿主的专属文件；之后再用 `--<宿主>` 追加，只添加新宿主，不删除已有 skill、规则或 hook。不接受 `--host <id>`、宿主别名开关（如 `--claude`、`--mcode`）、位置参数或 `trail --init`。非交互环境（管道、CI、Agent 调用）或 `--dry-run` 没有给宿主开关时不会等待选择框，而是报错并以退出码 2 结束（提示至少选择一个宿主并给出示例），不写任何文件。`--dry-run`、`--check`、`--help` 也不会进入选择框；`--check` 只读检查，不能与 `--uninstall` 同时用（互斥，退出 2、不写文件）；`--uninstall` / `--update` 不属于 `trail init`（卸载用 `trail uninstall`，刷新受管文件用 `trail update`；与 init 同用退出 2 且不写任何文件）。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非给了宿主开关）。`--zcode`（含 `--dsh --zcode`）仍自动合并目标已有的非 Trail ZCode hooks，只给 `--dsh` 而不给 `--zcode` 时跳过 ZCode hooks。
 
-`--no-hooks` 跳过全部自动 hook 安装，`--no-zcode-hooks` 只跳过 ZCode。`--target <目录>` 可以在别处指定仓库根。初始化完成后提交一次：
+`--no-hooks` 跳过全部自动 hook 安装，`--no-zcode-hooks` 只跳过 ZCode。`--target <目录>` 可以在别处指定仓库根，也可以指向仓库的子目录或 linked worktree（安装会落到所在工作树根）。安装成功后，`trail init` 会把目标仓库的主工作树根自动登记到面板索引 `~/.trail/panel-repos.json`（与 `trail panel --add-repo` 同格式；已登记不重复写；索引损坏不覆盖，只警告并给修复命令；登记失败不改安装退出码）。所以装完就能直接 `trail panel --all-repos --port 0` 或让 DSH 的 Trail 面板看到这个项目。`--dry-run`、`--check`、参数错误、Trellis 迁移中止、受管冲突退出 1、`trail uninstall`、`trail update` 都不写索引。初始化完成后提交一次：
 
 ```bash
 git add -A && git commit -m "chore: install trail"
@@ -61,12 +61,12 @@ trail doctor
 
 ## 三、在宿主里信任或启用 hooks / 扩展
 
-12 个宿主得到的入口不同。安装器只写项目里的文件，不改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置，也不会替你点下信任开关。
+12 个宿主得到的入口不同。安装器不改宿主的用户级配置（`~/.claude`、`~/.codex`、`~/.kimi-code` 等），也不会替你点下信任开关；除了项目里的文件，唯一会写的是 Trail 自己的面板索引 `~/.trail/panel-repos.json`（只在 `trail init` 成功时登记目标仓库的主工作树根，见上文与[任务面板](./panel)）。
 
 | 宿主（规范开关 / id） | 安装后得到 | 需要你在宿主里完成 |
 |---|---|---|
 | DSH（`--dsh`） | 共享 `.agents/skills` 与根 `AGENTS.md`；无项目级 hook | 无。新开会话即可；自动续接由 Agent 按 `AGENTS.md` 按需取 |
-| Kimi Code（`--kimi`） | 共享 `.agents/skills` 与根 `AGENTS.md`；无项目级 hook | 无。想要自动 hook 时在 Kimi 用户级配置自行设置，安装器不写 |
+| Kimi Code（`--kimi`） | 共享 `.agents/skills` 与根 `AGENTS.md`；无项目级 hook | 无。想要自动 hook 时在 Kimi 用户级配置自行设置，安装器不写宿主的用户级配置 |
 | ZCode（`--zcode`） | 共享 skill、`.zcode/commands/trail-*.md`、三个子 Agent 角色定义（`.zcode/agents/trail-*.md`）、`.zcode/config.json` 的 SessionStart 与 UserPromptSubmit hooks | 打开设置 → 钩子，信任本工作区 hooks；配置变化后需要重新信任 |
 | Claude Code（`--claude-code`） | `.claude/skills/trail-*`、`.claude/rules/trail.md`、共享 skill、`.claude/settings.json` 的 SessionStart 与 UserPromptSubmit hooks | 在 Claude Code 里用 `/hooks` 或设置审阅并信任本工作区 hooks；未信任前不会自动执行 |
 | Codex（`--codex`） | 共享 skill、根 `AGENTS.md`、`.codex/hooks.json` 的 SessionStart 与 UserPromptSubmit hooks | 在 Codex 中启用 hooks 功能，再信任本工作区 hooks；未启用时按 `AGENTS.md` 与 skill 手动续接 |

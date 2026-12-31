@@ -437,7 +437,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
     '`context`',
     '`CODEX_THREAD_ID`',
     '`CLAUDE_CODE_SESSION_ID`',
-    '不写用户主目录',
+    '不写宿主的用户级配置',
     '未在真实宿主进程内实测',
     '不支持 V1',
     'DSH 与 Kimi Code 没有项目级 hook',
@@ -516,7 +516,39 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(binHelp, /不接受 --host <id>、宿主别名开关/);
   assert.doesNotMatch(binHelp, /默认 dsh \+ zcode|默认勾选 dsh|(?:用|或) --host|--host <id> 选择宿主/);
   assert.match(binHelp, /--no-hooks/);
+  // init 成功自动登记面板索引：README、两份 --help、项目内帮助与安装页口径一致，旧「不写用户主目录」收窄为不改宿主的用户级配置。
+  for (const [label, text] of [
+    ['README', readme],
+    ['install --help', installHelp],
+    ['bin --help', binHelp],
+    ['helpText', help],
+  ]) {
+    assert.match(text, /panel-repos\.json/, `${label} 应说明面板索引文件`);
+    assert.match(text, /主工作树根/, `${label} 应说明登记的是主工作树根`);
+    assert.match(text, /宿主的用户级配置/, `${label} 应把「不写用户主目录」收窄为不改宿主的用户级配置`);
+  }
+  const gettingStarted = read('docs', 'guide', 'getting-started.md');
+  assert.doesNotMatch(readme, /安装器不会修改 `~\/\.claude`[^\n]*用户主目录配置/, 'README 不应保留安装器不写任何用户主目录的旧口径');
+  assert.ok(!readme.includes('安装器不改任何用户主目录'), 'README 不应再宣称安装器不改任何用户主目录');
+  assert.match(readme, /trail init[^\n]*自动[^\n]*登记[^\n]*面板索引|自动把目标仓库的主工作树根登记到面板索引/, 'README 应说明 init 成功后自动登记面板索引');
+  assert.match(readme, /缺失|损坏[^\n]*不覆盖/, 'README 应说明索引损坏时不覆盖');
+  assert.match(gettingStarted, /panel-repos\.json/, 'getting-started 应说明面板索引');
+  assert.match(gettingStarted, /主工作树根/, 'getting-started 应说明登记主工作树根');
+  assert.match(gettingStarted, /宿主的用户级配置/, 'getting-started 应把旧口径收窄');
+  assert.match(gettingStarted, /子目录或 linked worktree|linked worktree 或子目录/, 'getting-started 应说明 --target 支持子目录/worktree');
+  const guidePanel = read('docs', 'guide', 'panel.md');
+  assert.match(guidePanel, /trail init[^\n]*自动[^\n]*登记/, 'panel.md 应说明 init 自动登记');
+  assert.match(guidePanel, /主工作树根/, 'panel.md 应说明登记主工作树根');
+  assert.match(guidePanel, /不覆盖/, 'panel.md 应说明损坏索引不覆盖');
+  const guideLimitations = read('docs', 'guide', 'limitations.md');
+  assert.match(guideLimitations, /panel-repos\.json/, 'limitations 应说明唯一写入的索引');
+  assert.match(guideLimitations, /宿主的用户级配置/, 'limitations 应把旧口径收窄');
+  assert.ok(!guideLimitations.includes('安装器不会修改 `~/.claude`、`~/.codex`、`~/.kimi-code` 等用户主目录配置'), 'limitations 不应保留旧口径');
+  const guideUsage = read('docs', 'guide', 'usage.md');
+  assert.match(guideUsage, /宿主的用户级配置/, 'usage 应把旧口径收窄');
   // 评审返工：--check 与 --uninstall 互斥，--uninstall / --update 不属于 init；规范 --zcode / --dsh 保留既有 hooks 语义。
+  assert.ok(!helpText().includes('安装器不改用户主目录配置'), '项目内帮助不应保留旧「不改用户主目录」口径');
+  assert.ok(!installHelp.includes('安装器不改任何用户主目录配置'), '安装帮助不应保留旧「不改任何用户主目录」口径');
   assert.match(help, /--uninstall \/ --update 不属于 trail init/);
   assert.match(help, /仍自动合并目标已有的非 Trail ZCode hooks/);
   assert.match(help, /只给 --dsh 而不给 --zcode 时跳过 ZCode hooks/);
@@ -527,7 +559,6 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(binHelp, /--uninstall \/ --update 不属于 trail init/);
   assert.match(binHelp, /仍自动合并目标已有的非 Trail ZCode hooks/);
   assert.match(binHelp, /只给 --dsh/);
-  const gettingStarted = read('docs', 'guide', 'getting-started.md');
   for (const [label, doc] of [
     ['README', readme],
     ['getting-started', gettingStarted],

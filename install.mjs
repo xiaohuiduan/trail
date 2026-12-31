@@ -18,6 +18,9 @@
  *   其它宿主的 hooks/settings 只追加/移除 Trail 条目（保留用户键，非法结构跳过并警告）。
  * - 先写临时文件再 rename；改用户配置文件前备份到 .trail/.backups/。
  * - 幂等：重复安装不产生差异；升级只覆盖「用户没改过」的受管文件。
+ * - 只有 trail init 安装成功（退出码 0）后，才把目标仓库的主工作树根登记到面板索引
+ *   （默认 ~/.trail/panel-repos.json）；只写 Trail 自己的索引，不写任何宿主的用户级配置。
+ * - 只读/失败路径（--dry-run、--check、参数错误、Trellis 迁移中止、冲突退出 1、--uninstall、--update）不写索引。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,9 +47,10 @@ import {
   listFiles,
   clip,
 } from './.trail/lib/util.mjs';
-import { isGitRepo, git } from './.trail/lib/git.mjs';
+import { isGitRepo, git, mainWorktreeRoot } from './.trail/lib/git.mjs';
 import { writeNow } from './.trail/lib/store.mjs';
 import { detectTrellis, formatDetection, migrateTrellis, importTrellisDocs, parseImportAnswer } from './.trail/lib/trellis-migrate.mjs';
+import { registerPanelRepo, defaultIndexPath } from './.trail/lib/panel.mjs';
 import {
   HOSTS,
   getHost,
@@ -118,11 +122,13 @@ function usage() {
   --keep-trellis          不迁移 Trellis（保留共存；不会询问导入）。仍会弹出宿主选择框（除非给了 --<宿主> 开关）
                           仅控制是否与旧 Trellis 共存，与选择宿主无关
   --bak-dir <dir>         Trellis 备份根目录（默认 bak；备份实际写到 <dir>/trellis-<时间戳>/）
-  --target <dir>          目标项目根（必须是 git 仓库根；底层非 init 安装命令也可作为第一个位置参数；trail init / --init 请用 --target）
+  --target <dir>          目标项目根（底层非 init 安装命令必须是 git 仓库根；trail init / --init 也接受子目录或 linked worktree，
+                          会向上解析到所在工作树根安装；请用 --target）
   --dry-run               只显示将做什么，不写任何文件
   --force                 覆盖用户改过的受管文件 / 强制合并 hooks / 卸载时删除改过的受管文件
   --check                 只检查目标项目与安装清单是否一致（受管文件、已装宿主技能/指令/hook 注册）；不安装。
                           init 下只读检查，不要求宿主开关；不能与 --uninstall 同时用（互斥，退出 2、不写文件）
+                          只读，不写面板索引
                           受管文本按 LF 规范哈希比较，CRLF/LF 往返不算改动；旧清单的原始哈希仍识别
   --with-zcode-hooks      目标 .zcode/config.json 已有别的 hooks 时，仍合并写入 Trail 的 SessionStart / UserPromptSubmit
                           规范 --zcode（含 --dsh --zcode）会自动合并；只给 --dsh 而不给 --zcode 时会跳过 ZCode hooks
@@ -165,7 +171,14 @@ function usage() {
   首次生成的 .trail/config.json 中 checks 为空数组；检查命令需手动配置
   AGENTS.md 的 <!-- TRAIL:START -->…<!-- TRAIL:END --> 块（保留块外内容）
 
-安装后（安装器不改任何用户主目录配置，也不替你授予信任或启用开关；详见 README）：
+面板索引（trail init 成功时自动登记；其它命令不写；详见 README「任务面板」）：
+  trail init 安装成功（退出码 0）后，把目标仓库的主工作树根绝对路径登记到面板索引
+  （默认 ~/.trail/panel-repos.json，与 trail panel --add-repo 格式一致：{ "version": 1, "repos": [...] }）；
+  目标在 linked worktree 或子目录时登记主工作树根；已登记不重复写；索引损坏不覆盖，只警告并给出
+  trail panel --add-repo <目录> 修复命令；登记失败只警告，不改安装退出码。
+  --dry-run、--check、参数错误、Trellis 迁移中止、受管文件冲突退出 1、trail uninstall、trail update 都不写索引。
+
+安装后（安装器不改宿主的用户级配置（~/.claude、~/.codex、~/.kimi-code 等），只写上面这一个 Trail 面板索引；也不替你授予信任或启用开关；详见 README）：
 ${HOSTS.filter((h) => h.hook.kind !== 'none')
   .map((h) => `  - ${h.name}：${hookTrustHint(h)}`)
   .join('\n')}
@@ -236,16 +249,91 @@ function defaultConfig(target) {
   };
 }
 
-function prepareTarget(dir) {
+/**
+ * 目标解析：只接受已存在的目录与 Git 仓库。
+ * - 非 init 命令保持旧行为：目标必须是仓库根（linked worktree 根也算根），子目录报错；
+ * - init 允许 --target 指向子目录：向上找到所在工作树的根并安装到工作树根。
+ * 返回 { target, mainRoot }：target 是实际安装目录（所在工作树根）；mainRoot 是该仓库主工作树根
+ * （目标在 linked worktree 或子目录时为主仓根），用于面板索引登记。
+ */
+function resolveTarget(dir, { allowSubdir = false } = {}) {
   const target = path.resolve(dir);
   if (!exists(target) || !fs.statSync(target).isDirectory()) fail(`目标不存在或不是目录：${target}`);
   if (!isGitRepo(target)) fail(`目标不是 git 仓库：${target}\nTrail 需要 Git；请先 git init 或换到已有仓库。`);
   const top = git(target, ['rev-parse', '--show-toplevel'], { allowFailure: true });
   const topPath = top.status === 0 ? path.resolve(String(top.stdout).trim()) : null;
-  if (topPath && topPath.toLowerCase() !== target.toLowerCase()) {
-    fail(`目标必须是 git 仓库根目录：你给的是 ${target}，仓库根是 ${topPath}。`);
+  if (topPath && topPath.toLowerCase() === target.toLowerCase()) {
+    // 只有 init 需要登记用的 mainRoot；其它命令不额外查询 Git。
+    const main = allowSubdir ? mainWorktreeRoot(target) : null;
+    const mainRoot = main && exists(main) && fs.statSync(main).isDirectory() ? path.resolve(main) : target;
+    return { target, mainRoot };
   }
-  return target;
+  if (!allowSubdir) {
+    const where = topPath ? `；仓库根是 ${topPath}。` : '';
+    fail(`目标必须是 git 仓库根目录：你给的是 ${target}${where}`);
+  }
+  if (!topPath) fail(`目标不在 Git 工作树内：${target}`);
+  const main = mainWorktreeRoot(topPath);
+  const mainRoot = main && exists(main) && fs.statSync(main).isDirectory() ? path.resolve(main) : topPath;
+  return { target: topPath, mainRoot };
+}
+
+function prepareTarget(dir) {
+  return resolveTarget(dir).target;
+}
+
+/**
+ * trail init 安装成功后登记目标仓库的主工作树根到面板索引（只写 Trail 自己的索引文件）。
+ * - 只有 installStatus === 0 才调用；索引损坏不覆盖，失败只警告、不改安装退出码；
+ * - 已登记（含 realpath/大小写等价的路径）不重复写；
+ * - 输出路径、结果（新登记/已在索引中）与失败原因、修复命令。
+ */
+function registerInitRepo(targetInfo) {
+  const pathForRegister = targetInfo.mainRoot;
+  let indexFile = null;
+  let res;
+  try {
+    // os.homedir() 可能抛错（HOME/USERPROFILE 缺失或不可用）：与写索引失败一样只警告，不改安装退出码。
+    indexFile = defaultIndexPath();
+    res = registerPanelRepo(indexFile, pathForRegister, { cwd: process.cwd() });
+  } catch (err) {
+    const detail = err && err.message ? err.message : String(err);
+    res = {
+      ok: false,
+      state: indexFile ? 'write-error' : 'index-path-error',
+      path: pathForRegister,
+      error: indexFile ? detail : `无法确定面板索引路径（${detail}）`,
+      index: { state: 'ok', path: indexFile, repoCount: 0, error: null },
+    };
+  }
+  if (res.ok) {
+    const idxText = `索引：${res.index.path}（共 ${res.index.repoCount} 个仓库）`;
+    if (res.state === 'added') {
+      console.log(`  面板索引：已登记仓库 ${res.path}`);
+      console.log(`    ${idxText}`);
+    } else {
+      console.log(`  面板索引：仓库已在索引中 ${res.path}（未重复写入）`);
+      console.log(`    ${idxText}`);
+    }
+    for (const w of res.warnings || []) console.log(`    ! ${w}`);
+    console.log('  查看或管理：trail panel --list-repos / trail panel --all-repos / trail panel --remove-repo <目录>');
+    return res;
+  }
+  const indexPath = res.index && res.index.path ? res.index.path : indexFile;
+  if (res.state === 'corrupt') {
+    console.log(`  ! 面板索引损坏，未自动登记：${res.path}`);
+    console.log(`    索引文件：${indexPath}；原因：${res.error}。未改动该文件。`);
+    console.log(`    修复：先修复或删除索引文件（或备份后删除），再运行 trail panel --add-repo "${res.path}" 登记；`);
+    console.log('    也可以运行 trail panel --add-repo <目录> --index <另一个索引文件> 换一个索引文件。');
+  } else {
+    console.log(`  ! 面板索引未自动登记：${res.path}（原因：${res.error || '未知错误'}）`);
+    console.log(`    索引文件：${indexPath || '（无法确定默认索引路径）'}`);
+    const fix = res.state === 'index-path-error'
+      ? '检查 HOME / USERPROFILE 环境变量后重试'
+      : '检查索引文件所在目录的写权限后重试';
+    console.log(`    修复：${fix}，或运行 trail panel --add-repo "${res.path}" 手动登记。`);
+  }
+  return res;
 }
 
 function replaceAgentsBlock(current, snippet) {
@@ -783,13 +871,15 @@ async function runInit(flags, positionals) {
   // init --check 是只读检查：不要求宿主开关，也不进入选择框，直接走安装器的 --check。
   // --uninstall / --update 已在上面拒绝，--check 分支不再有可执行的非只读动作。
   if (flags.check) {
-    const target = prepareTarget(flags.target || process.cwd());
-    return doCheck(target);
+    const targetInfo = resolveTarget(flags.target || process.cwd(), { allowSubdir: true });
+    return doCheck(targetInfo.target);
   }
   const willPrompt =
     interactiveTty && shouldPromptHostSelection({ isTTY: true, hasExplicitHosts: hostList.length > 0, flags }) && !dry;
   if (hostList.length === 0 && !willPrompt) failNoHostsSelected();
-  const target = prepareTarget(flags.target || process.cwd());
+  // init 允许 --target 指向子目录：向上解析到工作树根安装；登记用 mainRoot（主工作树根）。
+  const targetInfo = resolveTarget(flags.target || process.cwd(), { allowSubdir: true });
+  const target = targetInfo.target;
   const keep = Boolean(flags['keep-trellis']);
   const detection = detectTrellis(target);
   // 交互终端且未显式指定宿主时显示选择框；已安装宿主会预选并锁定（追加不删除）。
@@ -821,7 +911,26 @@ async function runInit(flags, positionals) {
     } else if (flags['import-trellis']) {
       console.log('未检测到 Trellis；继续安装 Trail，不导入。');
     }
-    return doInstall(target, installFlags);
+    const status = doInstall(target, installFlags);
+    // 只在安装成功（退出码 0）后登记；dry-run 时 doInstall 返回 0 但未写文件，不登记。
+    if (dry) {
+      // 索引路径来自 os.homedir()：拿不到时只警告，dry-run 仍按安装结果退出。
+      let dryIndex = null;
+      let dryIndexError = null;
+      try {
+        dryIndex = defaultIndexPath();
+      } catch (err) {
+        dryIndexError = err && err.message ? err.message : String(err);
+      }
+      if (dryIndex) {
+        console.log(`  [dry-run] 面板索引：安装成功后将登记 ${targetInfo.mainRoot} → ${dryIndex}（未写入）`);
+      } else {
+        console.log(`  [dry-run] 面板索引：安装成功后本应登记 ${targetInfo.mainRoot}，但无法确定索引路径（原因：${dryIndexError}）；正式安装会跳过登记并警告，不改安装退出码。`);
+      }
+    } else if (status === 0) {
+      registerInitRepo(targetInfo);
+    }
+    return status;
   }
 
   for (const line of formatDetection(detection)) console.log(line);
@@ -895,6 +1004,8 @@ async function runInit(flags, positionals) {
   } else {
     console.log('  导入：否（仅备份/停用；若之后想导入，可先 trail restore-trellis 再重新 init --import-trellis）');
   }
+  // 只有安装成功（退出码 0）才登记；冲突退出 1 或迁移/导入失败提前 return 1 时都不写索引。
+  if (installStatus === 0) registerInitRepo(targetInfo);
   return installStatus;
 }
 
@@ -1926,7 +2037,7 @@ function doInstall(target, flags) {
   console.log('  0) 首次安装：先 git add -A && git commit -m "chore: install trail"（否则 trail new 会因脏工作区拒绝；--worktree 也需 HEAD 含 .trail）。');
   console.log('  1) 运行 node .trail/trail.mjs doctor 自检（在目标项目根）。');
   console.log('  2) 检查 .trail/config.json 的 checks（默认空数组，手动配置检查命令后 trail verify 会运行它们）。');
-  console.log('  3) 自动 hook 已写入对应宿主配置；按 doctor 提示在宿主里审阅/信任或启用（安装器不改用户主目录，详见 README）。');
+  console.log('  3) 自动 hook 已写入对应宿主配置；按 doctor 提示在宿主里审阅/信任或启用（安装器不写宿主的用户级配置；trail init 成功时只写 Trail 面板索引 ~/.trail/panel-repos.json，详见 README）。');
   console.log('  4) 新需求说「用 trail-think 整理需求」，或 /trail-think；小修直接改完 trail close --quick ...。');
   if (counts.self) console.log(`  （其中 ${counts.self} 个文件是 kit 自身，无需复制，已登记到 manifest。）`);
   return conflicts > 0 && !dry ? 1 : 0;

@@ -44,6 +44,12 @@ function helpText() {
       迁移会把 .trellis 与 Trellis 的 skills/agents/commands/hooks 移到 bak/trellis-<时间戳>/，
       不删除、可恢复；导入会把 md/txt 原样复制，并把 task.json / check.jsonl / implement.jsonl
       转成 TASKS.md / CONTEXT.md（Trail recall 可搜）。
+      面板索引：安装成功（退出码 0）后把目标仓库的主工作树根登记到面板索引
+      （默认 ~/.trail/panel-repos.json，格式与 trail panel --add-repo 一致）；--target 指向
+      linked worktree 或子目录也登记主工作树根；已登记不重复写；索引损坏不覆盖，只警告并提示
+      trail panel --add-repo <目录> 修复；登记失败只警告，不改安装退出码。--dry-run、--check、
+      参数错误、Trellis 迁移中止、受管文件冲突退出 1、trail uninstall、trail update 都不写索引；
+      安装器不改宿主的用户级配置（~/.claude、~/.codex 等），只写这一个 Trail 面板索引。
   trail restore-trellis [备份目录]
       从 bak/trellis-* 恢复 Trellis 资产、AGENTS/CLAUDE 块和 hooks（保留 Trail 安装）。
 
@@ -96,6 +102,7 @@ function helpText() {
     --list-repos           列出索引仓库与是否存在；--index <文件> 指定索引（默认 ~/.trail/panel-repos.json）
     --port <端口>          启动本机只读网页服务，仅绑定 127.0.0.1（默认 0=自动分配）
     只读，不修改任务记录/证据/journal/owner；只有 --add-repo/--remove-repo 写索引文件；损坏索引拒绝覆盖。
+    索引默认 ~/.trail/panel-repos.json；trail init 成功会自动登记目标仓库主工作树根（唯一由 init 写的索引文件）。
 
 其它：
   trail --version | -v      显示版本

@@ -41,6 +41,8 @@ trail panel --port 0
 
 默认只读当前仓库：主工作树和它已注册的 worktree，外加 `.trail/archive/` 下的归档任务。要看别的仓库，有两条路：
 
+`trail init` 成功（退出码 0）后会自动把目标仓库的主工作树根登记到索引，所以新初始化的项目通常已经在索引里，直接 `trail panel --all-repos --port 0`（或 DSH 的 Trail 面板）即可。索引损坏时不覆盖，安装仍成功，输出会给出索引路径、原因和 `trail panel --add-repo <目录>` 修复命令；`--dry-run`、`--check`、安装失败、`trail uninstall`、`trail update` 都不写索引。
+
 ```bash
 # 临时指定一个或多个仓库（可重复或逗号分隔）
 trail panel --repos ../project-a ../project-b --port 0
@@ -50,8 +52,8 @@ trail panel --add-repo ../project-b
 trail panel --all-repos --port 0
 ```
 
-- `--all-repos` 读取索引里登记的全部仓库；索引默认在本机的 `~/.trail/panel-repos.json`，不进入任何仓库。可以用 `--index <文件>` 换一个索引文件。
-- `--add-repo <目录>` 和 `--remove-repo <目录>` 是仅有的写文件操作，只改索引文件本身，不读取也不改动被登记仓库的 `.trail/`。索引损坏时写操作会拒绝覆盖并退出。
+- `--all-repos` 读取索引里登记的全部仓库；索引默认在本机的 `~/.trail/panel-repos.json`，不进入任何仓库。可以用 `--index <文件>` 换一个索引文件。默认索引只由 `trail panel --add-repo/--remove-repo` 与 `trail init` 成功时写入。
+- `--add-repo <目录>` 和 `--remove-repo <目录>` 是面板命令里仅有的写文件操作，只改索引文件本身，不读取也不改动被登记仓库的 `.trail/`。索引损坏时写操作会拒绝覆盖并退出。`trail init` 成功时自动登记走同一套读取、去重与原子写逻辑（格式 `{ "version": 1, "repos": [...] }`，绝对路径、去重、保留其它仓库）；`--target` 指向 linked worktree 或子目录时登记主工作树根；已登记不重复写。
 - `--list-repos` 列出索引里的仓库与目录是否存在；`--json` 只输出一份 JSON 数据，不启动网页。
 
 ## 它能证明什么，不能证明什么

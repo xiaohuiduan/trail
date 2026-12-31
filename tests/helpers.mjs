@@ -8,6 +8,16 @@ import { readConfig, readEvidenceLog, scopeFingerprint } from '../.trail/lib/sto
 import { HOSTS } from '../.trail/lib/hosts.mjs';
 
 export const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// 隔离 HOME：trail init 成功会自动登记面板索引（~/.trail/panel-repos.json），测试绝不能碰真实用户目录。
+// Node 的 os.homedir()：Windows 读 USERPROFILE，类 Unix 读 HOME，因此两个变量都指向同一个临时目录。
+export const TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-test-home-'));
+process.on('exit', () => {
+  try {
+    fs.rmSync(TEST_HOME, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  } catch {
+    /* Windows 偶发占用时留给系统临时目录清理 */
+  }
+});
 const SESSION_ENV_KEYS = new Set([
   'TRAIL_SESSION_ID',
   'DSH_SESSION_ID',
@@ -20,6 +30,19 @@ const SESSION_ENV_KEYS = new Set([
 const ENV = Object.fromEntries(
   Object.entries({ ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' }).filter(([key]) => !SESSION_ENV_KEYS.has(key)),
 );
+ENV.HOME = TEST_HOME;
+ENV.USERPROFILE = TEST_HOME;
+
+/** 生成一个独立临时 HOME（用于需要从空索引开始的测试），返回 { home, env }。 */
+export function makeTestHome(prefix = 'trail-home-') {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return { home, env: { HOME: home, USERPROFILE: home } };
+}
+
+/** 供 runNode/runInstall 的 env 选项使用：同时设置 HOME 与 USERPROFILE。 */
+export function homeEnv(home, extra = {}) {
+  return { HOME: home, USERPROFILE: home, ...extra };
+}
 
 export function cleanEnv(extra = {}) {
   return { ...ENV, ...extra };

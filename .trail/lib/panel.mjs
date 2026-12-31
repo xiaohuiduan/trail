@@ -9,7 +9,8 @@
  * - 归档任务按收尾时的记录展示最终门禁：缺文件/旧任务缺回执时显示「未记录」或按存档结论展示，不伪装成失败或通过。
  *
  * 只读保证：读取过程只调用 fs 读操作、git 只读查询与规则判定，不写 NOW.md / owner / 任务记录 / journal；
- * 只有显式 --add-repo / --remove-repo 会写索引文件（默认 ~/.trail/panel-repos.json），不碰业务仓库。
+ * 写索引文件（默认 ~/.trail/panel-repos.json）只有三条路径：显式 --add-repo / --remove-repo，
+ * 以及 trail init 安装成功后调用 registerPanelRepo；面板自身读取不写，不碰业务仓库。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -157,6 +158,21 @@ function corruptIndexMessage(idx) {
   return `索引文件损坏：${idx.path}；${idx.error}。未改动索引文件；请修复或删除该文件后重试（也可用 --index 换一个索引文件）。`;
 }
 
+/**
+ * 把已解析的目录追加进已加载的索引（唯一写入路径：loadPanelIndex 之后、writePanelIndex 之前）。
+ * 绝对路径、按 realpath/大小写去重、已存在不写；写失败向上抛，由调用方决定报错或仅警告。
+ */
+function appendRepoToIndex(idx, abs) {
+  const key = canonicalKey(abs);
+  const repos = idx.repos.slice();
+  const already = repos.some((p) => canonicalKey(p) === key);
+  if (!already) {
+    repos.push(abs);
+    writePanelIndex(idx.path, repos);
+  }
+  return { already, repos };
+}
+
 /** 列出索引里的仓库。索引损坏时抛错（退出 1）；缺失时返回空列表（退出 0）。 */
 export function listPanelRepos(indexFile, { cwd = process.cwd() } = {}) {
   const idx = loadPanelIndex(indexFile, { cwd });
@@ -175,14 +191,76 @@ export function addPanelRepo(indexFile, repoArg, { cwd = process.cwd() } = {}) {
   if (idx.state === 'corrupt') fail(corruptIndexMessage(idx));
   const abs = path.resolve(cwd, repoArg);
   if (!isDir(abs)) fail(`--add-repo 需要存在的仓库目录：${abs}；索引未修改。`);
-  const key = canonicalKey(abs);
-  const repos = idx.repos.slice();
-  const already = repos.some((p) => canonicalKey(p) === key);
-  if (!already) {
-    repos.push(abs);
-    writePanelIndex(idx.path, repos);
+  let appended;
+  try {
+    appended = appendRepoToIndex(idx, abs);
+  } catch (err) {
+    fail(`写入索引失败：${idx.path}；${err && err.message ? err.message : err}；索引未修改。`);
   }
+  const { already, repos } = appended;
   return { added: !already, already, path: abs, index: { state: 'ok', path: idx.path, repoCount: repos.length }, repos, warnings: idx.warnings };
+}
+
+/**
+ * 与 addPanelRepo 共用读取、去重与原子写逻辑，但不抛错、不改退出码：供 trail init 安装成功后自动登记。
+ * 返回 { ok, state: 'added'|'already'|'corrupt'|'missing-dir'|'invalid'|'write-error', added, already, path,
+ *        error, index: { state, path, repoCount, error }, repos, warnings }。
+ * 索引损坏时不覆盖原文件，交由调用方提示路径、原因与修复命令。
+ */
+export function registerPanelRepo(indexFile, repoArg, { cwd = process.cwd() } = {}) {
+  const fallbackPath = path.resolve(cwd, indexFile || defaultIndexPath());
+  const failed = (state, error, extra = {}) => ({
+    ok: false,
+    state,
+    added: false,
+    already: false,
+    path: extra.path ?? null,
+    error,
+    index: extra.index ?? { state: 'invalid', path: fallbackPath, repoCount: 0, error: null },
+    repos: extra.repos ?? [],
+    warnings: extra.warnings ?? [],
+  });
+  if (typeof repoArg !== 'string' || !repoArg.trim()) return failed('invalid', '需要一个仓库目录路径');
+  const idx = loadPanelIndex(indexFile, { cwd });
+  if (idx.state === 'corrupt') {
+    return failed('corrupt', idx.error, {
+      path: path.resolve(cwd, repoArg),
+      index: { state: 'corrupt', path: idx.path, repoCount: 0, error: idx.error },
+      warnings: idx.warnings,
+    });
+  }
+  const abs = path.resolve(cwd, repoArg);
+  if (!isDir(abs)) {
+    return failed('missing-dir', `目录不存在：${abs}`, {
+      path: abs,
+      index: { state: idx.state, path: idx.path, repoCount: idx.repos.length, error: null },
+      repos: idx.repos,
+      warnings: idx.warnings,
+    });
+  }
+  let appended;
+  try {
+    appended = appendRepoToIndex(idx, abs);
+  } catch (err) {
+    return failed('write-error', err && err.message ? err.message : String(err), {
+      path: abs,
+      index: { state: idx.state, path: idx.path, repoCount: idx.repos.length, error: null },
+      repos: idx.repos,
+      warnings: idx.warnings,
+    });
+  }
+  const { already, repos } = appended;
+  return {
+    ok: true,
+    state: already ? 'already' : 'added',
+    added: !already,
+    already,
+    path: abs,
+    error: null,
+    index: { state: 'ok', path: idx.path, repoCount: repos.length, error: null },
+    repos,
+    warnings: idx.warnings,
+  };
 }
 
 /** 从索引移除一个目录（幂等；损坏索引拒绝覆盖；只写索引文件）。 */
