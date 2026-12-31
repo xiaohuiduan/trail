@@ -163,7 +163,9 @@ export function helpText() {
       未识别会话失败并提示设置 TRAIL_SESSION_ID；已被其他会话持有需 --takeover 才能接管；不修改任务记录、证据或 journal
   cleanup [--dry-run] [slug...]
       只在主工作树运行：清理 .trail/worktrees/<slug> 下由 Trail 创建、任务已归档、worktree 干净、分支 trail/<slug> 已合入主工作树当前分支且未 locked 的 linked worktree
-      顺序为先 git worktree remove（不带 --force）再 git branch -d trail/<slug>；不满足条件跳过并给出原因，--dry-run 只列出，不删归档/journal/任务记录，不提供强制删除
+      删除前先把该 worktree 本地保存的 .trail/archive 归档与 .trail/journal 条目安全合并到主工作树（已有其它记录不改动；同名内容一致不重复写；同名归档内容不同或同任务 journal 条目正文不同视为冲突）
+      保留后先 git worktree remove（不带 --force）再 git branch -d trail/<slug>；冲突或写入失败时保留 worktree 与分支并说明原因，不删主工作树已有记录
+      不满足条件跳过并给出原因，--dry-run 只列出将迁移的记录、冲突与将清理项（不写不删），不提供强制删除
   merge <slug> [--continue | --abort | --status [--json]]
                [--allow-test-changes --user-confirmed "<用户明确确认的原话>"]
       安全合并已收尾的 Trail worktree 任务（来源分支 trail/<slug>）到主工作树当前分支；只在主工作树运行；先查任务归档/来源与主工作树干净/分支与提交关系/非空检查配置
@@ -460,7 +462,9 @@ export function cmdCleanup(root, argv) {
     console.log('用法：trail cleanup [--dry-run] [slug...]');
     console.log('只在主工作树运行；只处理 .trail/worktrees/<slug> 下由 Trail 调用 Git 创建且已注册的 linked worktree。');
     console.log('条件：任务已归档且无活跃任务、工作区干净、分支 trail/<slug> 已合入主工作树当前分支、未 locked、目录存在。');
-    console.log('先 git worktree remove（不带 --force）确认成功后 git branch -d trail/<slug>；不满足条件跳过并说明原因，不删归档/journal/任务记录，不提供强制删除。');
+    console.log('删除前先把该 worktree 本地保存的 .trail/archive 归档目录与 .trail/journal 条目安全合并到主工作树（不覆盖已有记录；内容一致不重复写；同任务已有不同内容视为冲突）。');
+    console.log('先保留归档/journal，再 git worktree remove（不带 --force）确认成功后 git branch -d trail/<slug>；记录冲突或写入失败时保留 worktree 与分支并说明原因，不删主工作树已有记录。');
+    console.log('不满足条件跳过并说明原因；--dry-run 只列出将迁移的记录、冲突与将清理项，不写任何文件；不提供强制删除。');
     console.log('合并已收尾的 worktree 任务优先用 trail merge <slug>（隔离 worktree 里先跑基线检查与合并后检查，全部通过才快进主分支）。');
     return 0;
   }
@@ -485,7 +489,20 @@ export function cmdCleanup(root, argv) {
   for (const item of result.items) {
     if (item.status === 'planned') {
       planned += 1;
+      const r = item.records || { archives: [], journals: [] };
+      const copies = r.archives.filter((a) => a.action === 'copy');
+      const appends = r.journals.filter((j) => j.action === 'append');
+      const same = r.archives.filter((a) => a.action === 'same').length + r.journals.filter((j) => j.action === 'same').length;
       console.log(`${ok('将清理')} ${item.path} 与分支 trail/${item.slug}（已归档、干净、已合入 ${result.mainBranch}）`);
+      for (const a of copies) {
+        console.log(`  将保留归档：.trail/archive/${a.month}/${a.id}（来源 ${item.path}/.trail/archive/${a.month}/${a.id}）`);
+      }
+      for (const j of appends) {
+        console.log(`  将保留 journal：.trail/journal/${j.month}.md（追加 ${j.newEntries.length} 条：${j.newEntries.map((e) => e.id || '条目').join('、')}）`);
+      }
+      if (copies.length === 0 && appends.length === 0) {
+        console.log(same > 0 ? '  记录已在主工作树且内容一致，无需写入。' : '  没有需要迁移的本地归档或 journal 条目。');
+      }
     } else if (item.status === 'removed') {
       console.log(`${ok('已清理')} ${item.reason}`);
     } else if (item.status === 'failed') {

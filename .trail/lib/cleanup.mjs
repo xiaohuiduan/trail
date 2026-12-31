@@ -3,6 +3,7 @@ import path from 'node:path';
 import { exists } from './util.mjs';
 import { git, getBranch, listWorktrees, mainWorktreeRoot } from './git.mjs';
 import { listActiveTasks, listArchivedTasks } from './store.mjs';
+import { planCleanupRecords, applyCleanupRecords } from './cleanup-records.mjs';
 
 function sameDir(a, b) {
   try {
@@ -156,8 +157,9 @@ export function scanCleanup(root) {
 /**
  * 执行或预演清理。
  * - 仅处理主工作树 `.trail/worktrees/<slug>` 下已注册的 Trail worktree；
- * - 满足全部条件才删：`git worktree remove <path>`（不带 --force），成功后再 `git branch -d trail/<slug>`；
- * - 任一步失败就停止该项并报告，不吞错；不删归档、journal、任务记录或主工作树。
+ * - 满足全部条件才删：先把 worktree 本地保存的归档与 journal 安全合并到主工作树（不覆盖、不重复），
+ *   再 `git worktree remove <path>`（不带 --force），成功后再 `git branch -d trail/<slug>`；
+ * - 任一步失败就停止该项并报告，不吞错；记录冲突/写入失败时保留 worktree 与分支，不删主工作树已有记录。
  */
 export function cleanupTrailWorktrees(root, { dryRun = false, slugs = [] } = {}) {
   const scan = scanCleanup(root);
@@ -179,8 +181,43 @@ export function cleanupTrailWorktrees(root, { dryRun = false, slugs = [] } = {})
       results.push({ ...item, status: 'skipped' });
       continue;
     }
+    let records;
+    try {
+      records = planCleanupRecords(scan.mainRoot, item.abs);
+    } catch (err) {
+      results.push({
+        ...item,
+        status: 'failed',
+        stage: 'records',
+        reason: `无法检查或读取归档/journal 记录：${err && err.message ? err.message : err}；未删除 worktree 与分支 trail/${item.slug}`,
+      });
+      continue;
+    }
+    if (!records.ok) {
+      results.push({
+        ...item,
+        status: 'failed',
+        stage: 'records',
+        records,
+        reason: `记录冲突，未迁移也未删除 worktree 与分支 trail/${item.slug}：${records.conflicts.join('；')}`,
+      });
+      continue;
+    }
     if (dryRun) {
-      results.push({ ...item, status: 'planned' });
+      results.push({ ...item, status: 'planned', records });
+      continue;
+    }
+    const applied = applyCleanupRecords(scan.mainRoot, records);
+    if (!applied.ok) {
+      results.push({
+        ...item,
+        status: 'failed',
+        stage: 'records',
+        records,
+        reason: `迁移归档/journal 记录失败，未删除 worktree 与分支 trail/${item.slug}：${applied.errors.join('；')}${
+          applied.rollbackErrors.length ? `；回滚异常：${applied.rollbackErrors.join('；')}` : ''
+        }；worktree 与分支保留，主工作树已有记录未覆盖`,
+      });
       continue;
     }
     const rm = git(scan.mainRoot, ['worktree', 'remove', item.abs], { allowFailure: true });
@@ -215,7 +252,9 @@ export function cleanupTrailWorktrees(root, { dryRun = false, slugs = [] } = {})
     results.push({
       ...item,
       status: 'removed',
-      reason: `已删除 worktree 目录 ${item.path}、分支 trail/${item.slug} 与 Git worktree 元数据`,
+      records,
+      migrated: { archivesCopied: applied.archivesCopied, journalEntriesAppended: applied.journalEntriesAppended },
+      reason: `${applied.archivesCopied || applied.journalEntriesAppended ? `已保留归档 ${applied.archivesCopied} 个、journal 条目 ${applied.journalEntriesAppended} 条；` : ''}已删除 worktree 目录 ${item.path}、分支 trail/${item.slug} 与 Git worktree 元数据`,
     });
   }
   return { ok: true, mainRoot: scan.mainRoot, mainBranch: scan.mainBranch, dryRun, items: [...results, ...notFound] };
