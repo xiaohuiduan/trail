@@ -6,7 +6,8 @@
   "checks": [
     {
       "name": "test",
-      "cmd": "npm test"
+      "cmd": "npm test",
+      "timeoutMs": 1200000
     },
     {
       "name": "doctor",

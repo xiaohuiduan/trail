@@ -362,10 +362,12 @@ test('AC-1/AC-3/AC-4 无会话身份的 worktree 多任务：next/resume/钩子�
     assert.ok(idM.endsWith('-main-task'));
 
     // 同一工作区再塞一个活跃任务：next blocked 记录矛盾，resume 标出额外任务，doctor 警告。
+    // dup-task 的 created 固定为远晚于任何真实任务的值（9999 年），保证 resume 按 created 排序时
+    // 永远把真实任务 main-task 当主任务、dup-task 作为「另有」；不依赖测试运行日期（曾写死 2027-01-01 导致跨年失败）。
     write(
       repo,
       '.trail/tasks/dup-task/state.md',
-      '---\nid: "dup-task"\ntitle: "重复活跃任务"\ntier: "standard"\nstage: "think"\nstatus: "active"\ncreated: "2027-01-01T00:00:00+08:00"\nupdated: "2027-01-01T00:00:00+08:00"\nnext: "重复"\nblockers: ""\n---\n',
+      '---\nid: "dup-task"\ntitle: "重复活跃任务"\ntier: "standard"\nstage: "think"\nstatus: "active"\ncreated: "9999-12-31T23:59:59+08:00"\nupdated: "9999-12-31T23:59:59+08:00"\nnext: "重复"\nblockers: ""\n---\n',
     );
     next = getNext(repo);
     assert.equal(next.action, 'blocked');
