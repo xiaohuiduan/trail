@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { VERSION } from './constants.mjs';
+import { localVersion, localVersionLabel } from './version.mjs';
+import { killProcessTree, checkSpawnOptions } from './process-tree.mjs';
 import {
   TrailError,
   fail,
@@ -148,15 +149,15 @@ function now() {
 // ---------------------------------------------------------------------------
 
 export function helpText() {
-  return `Trail ${VERSION} — 仓库内、可续接的个人 AI 编码工作流
+  return `Trail ${localVersion()} — 仓库内、可续接的个人 AI 编码工作流
 
 用法：node .trail/trail.mjs <命令> [参数]
 
 日常：
   new <slug> --title "标题" [--tier standard|deep] [--worktree] [--allow-dirty]
       新建任务（一个工作区一次只允许一个活跃任务；Quick 小修不建任务；config.checks 为空时警告但不阻止）
-      工作区有未提交改动时默认拒绝：先 commit/stash，或显式 --allow-dirty 记 dirty_at_start 并在 close 警告；
-      --worktree：从 HEAD 在 .trail/worktrees/<slug> 建独立分支/worktree（目录和分支由 Trail 调用 Git 创建，不需要当前 agent 工具内置的 worktree 功能），之后要在该目录工作；其他工作区有任务时可以并行，不自动合并或清理（收尾合并后用 trail cleanup）
+      普通 new：工作区有未提交改动时默认拒绝，先 commit/stash，或显式 --allow-dirty 记 dirty_at_start 并在 close 警告；
+      --worktree：从 HEAD 在 .trail/worktrees/<slug> 建独立分支/worktree（目录和分支由 Trail 调用 Git 创建，不需要当前 agent 工具内置的 worktree 功能），不读取也不要求主工作区干净（脏改动保留在主工作区、不带入新 worktree；--allow-dirty 只适用于普通 new，与 --worktree 不能同用），之后要在该目录工作；其他工作区有任务时可以并行，不自动合并或清理（收尾合并后用 trail cleanup）；从 linked worktree 再 --worktree 会被拒绝，请到主工作树创建
       当前工作区已有其他任务时拒绝并给出可照抄的 --worktree 命令；已识别会话最多持有一个未归档任务（会话变量优先级见下方「宿主与自动 hook」）
   claim [id] [--takeover]
       把当前工作区的活跃任务认领给当前会话（写入 .trail/.runtime/owners/<id>.json，不提交）；不传 id 时要求当前工作区恰好一个活跃任务
@@ -170,7 +171,7 @@ export function helpText() {
                [--allow-test-changes --user-confirmed "<用户明确确认的原话>"]
       安全合并已收尾的 Trail worktree 任务（来源分支 trail/<slug>）到主工作树当前分支；只在主工作树运行；先查任务归档/来源与主工作树干净/分支与提交关系/非空检查配置
       在 Git 公共目录 trail-merge/worktree 建隔离 detached worktree：先对主分支当前提交跑冻结的基线检查，再试合并（--no-ff --no-edit）；冲突不自动选择/提交，停在隔离区
-      合并后完整重跑冻结基线清单与合并后配置检查（不得删除/放宽基线检查），全部通过且主分支/来源分支未移动、主工作树干净、隔离区干净且候选完整才 git merge --ff-only
+      候选阶段把冻结基线清单与合并后配置检查按名字合并：同名检查只执行一次（同时覆盖基线与合并后配置，超时取更短者），新增检查只覆盖合并后配置；不得删除/放宽基线检查；全部通过、覆盖完整且主分支/来源分支未移动、主工作树干净、隔离区干净才 git merge --ff-only
       既有测试文件与检查入口（tests/、*.test.*、*.spec.*、package.json、lockfile、Makefile、运行器配置、CI workflow、scripts/*test* 等）按主分支/来源内容哈希冻结（--status --json 的 testState 可查）：候选修改、删除或改名默认拒绝并列出文件；新增测试与普通业务源码变更允许
       修改既有测试/检查入口只有用户明确确认原话后，才用 --allow-test-changes --user-confirmed "<原话>"（两参数必须成对，单给 --allow-test-changes 拒绝）留痕放行；确认只绑定当前列出的路径与哈希，新增改动需重新确认
       冲突或回归时在隔离 worktree 修复并提交后 --continue 重验；--abort 丢弃隔离区与状态（含过期锁）；--status [--json] 只读查看；锁被占用/重复发起/已合并均拒绝；成功后运行 trail cleanup
@@ -182,10 +183,11 @@ export function helpText() {
       更新任务状态（每完成一个里程碑 / 遇到阻塞时）
   verify [--name 检查名 | --cmd "命令"] [--task id] [--all] [--red]
       运行 .trail/config.json 里的检查命令；失败默认快停，--all 一次跑完全部；追加证据回执（Run 编号、代码指纹、brief/design/plan 范围摘要、每项 logSha256/tail）
+      每项检查在 evidence.md 同时记录实际 cmd 与生效 timeoutMs（--timeout 覆盖后的值）；超时会终止整个子进程树（Windows taskkill /T，类 Unix 进程组），仍按超时记失败
       --red：修 bug 前记录预期失败的基线（exit 0=有失败；全过反而 exit 1）
   review [--prepare] [--task id]
-      已有 review.md 时只读查看独立评审要求/状态，不签章；需要评审且尚无 review.md、且批准/证据/检查均有效时，仍会自动生成带审阅目标的 review-pack.md 与 review.md 骨架（不代写 reviewer 回执）
-      --prepare：在批准/证据/检查有效时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）；条件不满足只报原因、不写目标；不覆盖已有 review.md
+      默认只读：显示评审要求/结论/绑定状态，不写 review-pack.md 或 review.md，也不因任务归属拒绝（任何会话可查询）
+      --prepare：唯一写入口；在批准/证据/检查有效时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）与 review.md 骨架（不代写 reviewer 回执），仍检查任务归属；条件不满足只报原因、不写目标；不覆盖已有 review.md
   close [id] [--type feat|fix|...] [--message "..."] [--no-commit] [--commit]
       收尾：校验绑定当前状态的硬门 → 写 journal → 归档 → 默认一个原子 commit（不提交 .trail/.runtime/ 与 .trail/NOW.md）；在 linked worktree 收尾后提示合并后运行 trail cleanup
   close --quick --title "..." --why "..." --what "..." --verify "命令 + 结果" [--pitfall "..."] [--type ...] [--message "..."] [--no-commit]
@@ -253,6 +255,11 @@ export function helpText() {
   - 评审绑定明确目标：review-pack.md 目标 = review.md 的 trail-review 回执 = 当前范围摘要+代码指纹+最新通过证据 Run。
   - verify 写 evidence.md（Run/范围/指纹）；checker 写 check.md 与 trail-check 回执；主 agent 在批准/证据/检查有效后运行
     trail review --prepare 出包写目标；reviewer 写 review.md 结论与同目标 trail-review 回执；读命令不代写回执、不自动签章。
+  - 主会话是唯一写状态与证据的会话：checkpoint、verify、approve、review --prepare、close 由主会话执行；
+    worker 只改代码并写自己的报告（progress.md/check.md/review.md），不改任务状态与证据、不写回执、
+    不 claim --takeover、不设父会话或他人 TRAIL_SESSION_ID；同一任务同一时刻只允许一个写阶段 worker；
+    批准只由与用户对话的持有会话记录；修 bug 的 RED 由主会话在修复前记录；checker 读最新通过 Run 与日志、
+    不重复全量 verify；没有子代理或主会话自评时在 review.md 注明「主 agent 降级审查（非独立）」。
   - 旧活动任务缺 approved_scope 或旧报告缺回执按未确认：提示重新 trail approve --note、重验并更新检查、重新 --prepare 后 scoped 复审；归档旧任务不重拦。
 
 文件：
@@ -358,6 +365,15 @@ export function cmdNew(root, argv) {
   let worktreeBranch = null;
   let worktreeDir = null;
   if (flags.worktree) {
+    // 从 linked worktree 再 --worktree 会建出嵌套二层目录（.trail/worktrees/<old>/.trail/worktrees/<new>），
+    // cleanup/merge 只识别主工作树直属的 .trail/worktrees/<slug>，嵌套目录永远管不到。直接拒绝并指路。
+    const mainRoot = mainWorktreeRoot(root);
+    if (mainRoot) {
+      fail(
+        `不能在 linked worktree 里再创建 worktree（当前位于 ${root}，主工作树是 ${mainRoot}）；嵌套的 .trail/worktrees/<old>/.trail/worktrees/<slug> 不会被 cleanup/merge 识别。\n` +
+          `  请切到主工作树后运行：cd "${mainRoot}" && node .trail/trail.mjs new ${slug} --title "${title.replace(/"/g, '\\"')}"${tierArg} --worktree`,
+      );
+    }
     const wtDir = path.join(root, '.trail', 'worktrees', slug);
     if (exists(wtDir)) fail(`worktree 路径已存在：${rel(root, wtDir)}（换一个 slug 或先清理 git worktree）`);
     if (!exists(path.join(root, '.trail', 'templates'))) fail('当前仓库缺少 .trail/templates；先把 Trail 安装提交（node install.mjs --target .），再用 --worktree。');
@@ -625,27 +641,19 @@ function runCheck(root, check, logPath, taskId) {
         env: { ...process.env, TRAIL_TASK_ID: taskId, TRAIL_ROOT: root },
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...checkSpawnOptions(),
       });
     } catch (err) {
       fs.closeSync(outFd);
-      resolve({ name: check.name, cmd: check.cmd, exitCode: -1, signal: null, timedOut: false, durationMs: 0, passed: false, logRel: '', tail: String(err.message || err) });
+      resolve({ name: check.name, cmd: check.cmd, timeoutMs: check.timeoutMs, exitCode: -1, signal: null, timedOut: false, durationMs: 0, passed: false, logRel: '', tail: String(err.message || err) });
       return;
     }
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        /* ignore */
-      }
-      setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          /* ignore */
-        }
-      }, 1500).unref?.();
+      // 超时终止整棵子进程树（Windows taskkill /T，类 Unix 进程组），只停外层 shell 会让
+      // 子进程继续跑完并留下“日志已完成却标超时”的假失败；仍按超时记失败。
+      killProcessTree(child);
     }, check.timeoutMs);
     const onData = (chunk) => {
       try {
@@ -672,6 +680,7 @@ function runCheck(root, check, logPath, taskId) {
       resolve({
         name: check.name,
         cmd: check.cmd,
+        timeoutMs: check.timeoutMs,
         exitCode,
         signal: signal || null,
         timedOut,
@@ -781,7 +790,7 @@ export async function cmdVerify(root, argv) {
   if (changedDuringRun) block.push(`- 注意：验证期间工作区发生变化（${before.codeFingerprint === after.codeFingerprint ? '仅知识文档' : '代码/配置/测试'}）；本回执按运行前指纹记账，收尾前请重跑一次。`);
   block.push('- 检查：');
   for (const r of results) {
-    block.push(`  - ${r.name}：${r.passed ? 'pass' : 'fail'} · exit ${r.exitCode}${r.signal ? ` · signal ${r.signal}` : ''}${r.timedOut ? ' · 超时' : ''} · ${(r.durationMs / 1000).toFixed(1)}s · log \`${r.logRel}\` · sha256 ${r.logSha256 || 'n/a'}`);
+    block.push(`  - ${r.name}：${r.passed ? 'pass' : 'fail'} · exit ${r.exitCode}${r.signal ? ` · signal ${r.signal}` : ''}${r.timedOut ? ' · 超时' : ''} · ${(r.durationMs / 1000).toFixed(1)}s · cmd \`${r.cmd}\` · timeoutMs ${r.timeoutMs} · log \`${r.logRel}\` · sha256 ${r.logSha256 || 'n/a'}`);
   }
   if (skipped.length) block.push(`- 失败快停：未运行 ${skipped.join('、')}（加 --all 可一次运行全部）。`);
   const machine = {
@@ -799,7 +808,7 @@ export async function cmdVerify(root, argv) {
     afterFingerprint: after.fingerprint,
     changedDuringRun,
     ...(skipped.length ? { skippedChecks: skipped } : {}),
-    checks: results.map((r) => ({ name: r.name, exitCode: r.exitCode, passed: r.passed, timedOut: r.timedOut, durationMs: r.durationMs, log: r.logRel, logSha256: r.logSha256, tail: clip(String(r.tail || '').trim(), 600) })),
+    checks: results.map((r) => ({ name: r.name, cmd: r.cmd, timeoutMs: r.timeoutMs, exitCode: r.exitCode, passed: r.passed, timedOut: r.timedOut, durationMs: r.durationMs, log: r.logRel, logSha256: r.logSha256, tail: clip(String(r.tail || '').trim(), 600) })),
   };
   block.push(`<!-- trail-evidence ${JSON.stringify(machine)} -->`);
   block.push('');
@@ -832,8 +841,8 @@ export function cmdReview(root, argv) {
   });
   if (flags.help) {
     console.log('用法：trail review [--prepare] [--task id]');
-    console.log('已有 review.md 时只读：显示评审要求/结论/绑定状态；必须评审且尚无 review.md、批准/最新证据/检查均有效时，仍会自动生成带审阅目标的 review-pack.md 与 review.md 骨架；不代写 reviewer 回执。');
-    console.log('--prepare：仅在批准范围有效、最新证据通过且对应现有检查时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）；条件不满足只报原因、不写目标；已有 review.md 不覆盖。');
+    console.log('默认只读：显示评审要求、结论与绑定状态；不创建或改写 review-pack.md / review.md，也不因任务归属拒绝（任何会话可查询）。');
+    console.log('--prepare：唯一写入口；仅在批准范围有效、最新证据通过且对应现有检查时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）与 review.md 骨架（不代写 reviewer 回执），且仍要求任务归属；条件不满足只报原因、不写目标；已有 review.md 不覆盖。');
     return 0;
   }
   const task = resolveActiveTask(root, flags.task || positionals[0]);
@@ -842,20 +851,14 @@ export function cmdReview(root, argv) {
   const reviewPath = path.join(task.dir, 'review.md');
   const packPath = path.join(task.dir, 'review-pack.md');
 
-  const autoPrepare = !flags.prepare && req.required && !exists(reviewPath);
-  if (flags.prepare || autoPrepare) ensureTaskWritable(root, task);
-  if (flags.prepare || autoPrepare) {
+  if (flags.prepare) {
+    ensureTaskWritable(root, task);
     const ts = reviewTargetState(root, task, config);
     if (!ts.ok) {
-      if (flags.prepare) {
-        console.error(bad(`无法生成评审包：${task.id} 的前置条件未满足，未写入 review-pack.md 或 review.md`));
-        for (const e of ts.errors) console.error(`  - ${e}`);
-        console.error('  先补齐批准、trail verify 与绑定最新证据的检查（含 trail-check 回执）后，再运行 trail review --prepare。');
-        return 1;
-      }
-      console.log(`评审要求：${req.required ? '必须' : '不需要'} · ${req.reason}`);
-      console.log(`review.md：未生成，暂不能出包：${ts.errors.join('；')}。先补齐批准、trail verify 与检查后再运行 trail review。`);
-      return 0;
+      console.error(bad(`无法生成评审包：${task.id} 的前置条件未满足，未写入 review-pack.md 或 review.md`));
+      for (const e of ts.errors) console.error(`  - ${e}`);
+      console.error('  先补齐批准、trail verify 与绑定最新证据的检查（含 trail-check 回执）后，再运行 trail review --prepare。');
+      return 1;
     }
     const target = ts.target;
     const targetJson = JSON.stringify(target);
@@ -913,7 +916,17 @@ export function cmdReview(root, argv) {
 
   console.log(`评审要求：${req.required ? '必须' : '不需要'} · ${req.reason}`);
   if (!exists(reviewPath)) {
-    console.log(`review.md：未生成${req.required ? '（批准、最新证据与检查都有效后，运行 trail review 会自动生成骨架）' : '（可选；需要可选评审包用 trail review --prepare）'}`);
+    if (req.required) {
+      const ts = reviewTargetState(root, task, config);
+      console.log(`review.md：未生成，暂不能出包${ts.ok ? '' : `：${ts.errors.join('；')}`}。`);
+      if (ts.ok) {
+        console.log(`  下一步：运行 trail review --prepare 生成 review-pack.md 与 review.md 骨架（审阅目标：范围 ${ts.target.scopeFingerprint.slice(0, 12)}… · 代码 ${ts.target.codeFingerprint} · 证据 Run ${ts.target.evidenceRun}）；本命令只读，不写文件。`);
+      } else {
+        console.log('  先补齐批准、trail verify 与绑定最新证据的检查（含 trail-check 回执）后，再运行 trail review --prepare；本命令只读，不写文件。');
+      }
+    } else {
+      console.log('review.md：未生成（可选；需要可选评审包用 trail review --prepare）');
+    }
     return 0;
   }
   const text = readText(reviewPath);
@@ -1109,9 +1122,42 @@ function closeTask(root, flags, idArg) {
     statePatch.forced_reason = reason;
     statePatch.forced_gaps = forcedGaps;
   }
-  updateState(root, task.dir, statePatch);
   ensureDir(path.dirname(archiveDir));
-  fs.renameSync(task.dir, archiveDir);
+  // 先归档重命名，成功后再把 state 写成 archived/done（M4）：
+  // 旧顺序先写 state 再 rename，Windows 上 rename 失败（EPERM/EBUSY）会留下「状态已归档、
+  // 目录仍在 tasks/」的半归档，重试又被当已归档或硬门拒绝。这里 rename 失败时 state 仍保持
+  // 活跃状态、目录仍在 tasks/，可直接重试；短暂重试只针对 Windows 文件占用类错误。
+  let moved = false;
+  let renameError = null;
+  for (let attempt = 0; attempt < 4 && !moved; attempt += 1) {
+    try {
+      fs.renameSync(task.dir, archiveDir);
+      moved = true;
+    } catch (err) {
+      renameError = err;
+      const code = err && err.code ? err.code : '';
+      if (!['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'].includes(code) || attempt === 3) break;
+      // 短暂等待后重试（Windows 上文件句柄/杀毒/索引器占用通常片刻后释放）。
+      const until = Date.now() + 120 * (attempt + 1);
+      while (Date.now() < until) {
+        /* busy wait 很短，避免引入依赖 */
+      }
+    }
+  }
+  if (!moved) {
+    const why = renameError && renameError.message ? renameError.message : String(renameError || '未知错误');
+    console.error(bad(`归档失败：无法把任务目录移动到 ${rel(root, archiveDir)}（${why}）；state.md 未改写，任务仍在活跃目录 ${rel(root, task.dir)}，可重试。`));
+    console.error('  常见原因：目标目录被其他程序/终端占用，或 .trail/archive 下同名目录已存在。关闭占用后重新运行 trail close；本次未写 journal、未提交、未移除 owner。');
+    return 1;
+  }
+  // 目录已移动到归档位置；把归档后的 state 写成 archived/done。若这一步失败，任务目录已在归档位置，
+  // 但不算成功收尾：提示人工检查，避免半归档重试时重复写 journal/commit。
+  try {
+    updateState(root, archiveDir, statePatch);
+  } catch (err) {
+    console.error(bad(`任务目录已移动到 ${rel(root, archiveDir)}，但写入归档状态失败：${err && err.message ? err.message : err}。未写 journal、未提交；请修复后手动把 state.md 的 status/stage/finished_at 改为 archived/done，或回滚该目录后重试。`));
+    return 1;
+  }
 
   const lines = [];
   lines.push(`## ${localDate()} · ${task.id} · ${task.title}`);
@@ -1226,7 +1272,7 @@ export function cmdStatus(root, argv) {
   } catch {
     /* ignore */
   }
-  console.log(`Trail ${VERSION} · ${localIso()} · 会话：${session ? sessionLabel(session) : '未识别（设置 TRAIL_SESSION_ID 可启用会话归属）'}`);
+  console.log(`Trail ${localVersion()} · ${localIso()} · 会话：${session ? sessionLabel(session) : '未识别（设置 TRAIL_SESSION_ID 可启用会话归属）'}`);
   console.log('');
   console.log('活跃任务：');
   if (locs.all.length === 0) {
@@ -1772,7 +1818,7 @@ export function cmdDoctor(root, argv) {
     }
   }
 
-  console.log(`Trail doctor · ${VERSION} · ${root}`);
+  console.log(`Trail doctor · ${localVersion()} · ${root}`);
   console.log('');
   let failed = 0;
   let warned = 0;

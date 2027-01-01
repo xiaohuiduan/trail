@@ -6,6 +6,7 @@ import { fail, exists, writeTextAtomic, localIso, parseArgs, ok, bad, warn, info
 import { git, ensureGitRepo, listWorktrees } from './git.mjs';
 import { listActiveTasks, listArchivedTasks } from './store.mjs';
 import { normalizeCheck } from './gates.mjs';
+import { killProcessTree, checkSpawnOptions } from './process-tree.mjs';
 
 // ---------------------------------------------------------------------------
 // 合并引擎：trail merge <slug> [--continue | --abort | --status [--json]]
@@ -327,6 +328,55 @@ function mergeCheckList(base, extra) {
   return out;
 }
 
+/**
+ * 候选阶段执行清单：冻结基线（或已锁定的基线）与合并后配置按名字合并，同一检查只执行一次。
+ * 调用前已由 mergedConfigProblem 保证同名项的 cmd 一致且超时不短于基线；这里对同名项取
+ * 更严格的超时（min），新增检查只覆盖合并后配置，记录每项覆盖哪些集合便于核对。
+ */
+function candidateCheckPlan(lockedChecks, mergedChecks) {
+  const locked = Array.isArray(lockedChecks) ? lockedChecks : [];
+  const merged = Array.isArray(mergedChecks) ? mergedChecks : [];
+  const mergedByName = new Map(merged.map((c) => [c.name, c]));
+  const lockedByName = new Map(locked.map((c) => [c.name, c]));
+  const plan = [];
+  for (const base of locked) {
+    const cur = mergedByName.get(base.name);
+    if (!cur) {
+      plan.push({
+        name: base.name,
+        cmd: base.cmd,
+        timeoutMs: Number(base.timeoutMs),
+        covers: ['baseline'],
+        baselineTimeoutMs: Number(base.timeoutMs),
+        mergedTimeoutMs: null,
+      });
+      continue;
+    }
+    const baselineTimeoutMs = Number(base.timeoutMs);
+    const mergedTimeoutMs = Number(cur.timeoutMs);
+    plan.push({
+      name: base.name,
+      cmd: base.cmd,
+      timeoutMs: Math.min(baselineTimeoutMs, mergedTimeoutMs),
+      covers: ['baseline', 'merged'],
+      baselineTimeoutMs,
+      mergedTimeoutMs,
+    });
+  }
+  for (const cur of merged) {
+    if (lockedByName.has(cur.name)) continue;
+    plan.push({
+      name: cur.name,
+      cmd: cur.cmd,
+      timeoutMs: Number(cur.timeoutMs),
+      covers: ['merged'],
+      baselineTimeoutMs: null,
+      mergedTimeoutMs: Number(cur.timeoutMs),
+    });
+  }
+  return plan;
+}
+
 const TEST_DIR_NAMES = new Set(['tests', 'test', '__tests__', '__snapshots__', 'e2e']);
 const TEST_RUNNER_CONFIG_RE = /^(?:jest|vitest|playwright|cypress|ava|mocha|jasmine|karma|web-test-runner|testcafe|nightwatch|codecept|wdio|protractor|tap|uvu|tape)\.config\.[^/]+$/;
 const TEST_ENTRY_SCRIPT_RE = /(?:^|[._-])(?:test|tests|spec|specs|lint|typecheck|type-check|check|checks|validate|verify|coverage|ci)(?:[._-]|$)/i;
@@ -559,6 +609,49 @@ function evaluateTestChangesGate({ root, state, candidateSha, confirmation = nul
   return { ok: false, fatal: false, violations, error: '' };
 }
 
+/**
+ * 既有测试改动预检（只读）：不创建隔离 worktree、不运行基线检查，也不写状态文件。
+ * 在隔离区用 `git merge-tree` 计算来源合入主分支后的树，按同一内容哈希规则比较既有测试文件；
+ * 未确认的改动立即以与后置门禁相同的提示停止，避免白跑一整轮基线。
+ * 预检通过不等于放行：真正合并后（或 --continue）的 post-test-gate 仍按候选提交复核。
+ */
+function preflightTestChanges(mainRoot, state, sourceHead, confirmation = null) {
+  const snapshot = validateTestSnapshot(state);
+  if (!snapshot.ok) return { ok: false, fatal: true, violations: [], error: snapshot.error };
+  const mt = git(mainRoot, ['merge-tree', '--write-tree', '--no-messages', state.onto, sourceHead], { allowFailure: true });
+  let treeish = null;
+  if (mt.status === 0 || mt.status === 1) {
+    // --write-tree 成功（有/无冲突都写出一棵树）时 stdout 第一行是 tree OID。
+    const first = String(mt.stdout || '').trim().split(/\r?\n/)[0].trim();
+    if (/^[0-9a-f]{40,64}$/.test(first)) treeish = `${first}^{tree}`;
+  }
+  let candidateFiles = null;
+  let note = '';
+  if (treeish) {
+    const tree = readProtectedTestTree(mainRoot, treeish, '预检合并结果');
+    if (tree.ok) candidateFiles = tree.files;
+  }
+  if (candidateFiles === null) {
+    // 旧版 Git 没有 merge-tree --write-tree（或无法读树）：退化为比较来源分支自身树。
+    // 若来源没有新增/修改既有测试文件，合并也不会引入此类改动；预检只会更保守，不会误放行。
+    const srcTree = readProtectedTestTree(mainRoot, sourceHead, '来源分支');
+    if (!srcTree.ok) return { ok: false, fatal: true, violations: [], error: srcTree.error };
+    const sourceHasChanges = testChangeViolations(snapshot.baseline, snapshot.baseline, srcTree.files);
+    if (sourceHasChanges.length === 0) {
+      return { ok: true, violations: [], approval: null, reused: false, preflightOnly: true, note: '来源分支未改动既有测试文件；合并结果仍由候选阶段门禁复核' };
+    }
+    return { ok: false, fatal: false, violations: sourceHasChanges, error: '', preflightOnly: true, note: '无法计算合并结果树，按来源分支自身改动预检（更保守）' };
+  }
+  const violations = testChangeViolations(snapshot.baseline, snapshot.source, candidateFiles);
+  if (violations.length === 0) return { ok: true, violations: [], approval: null, reused: false, preflightOnly: true, note };
+  // 已带 --allow-test-changes --user-confirmed：预检放行，真正的确认留痕与哈希绑定仍在
+  // 候选阶段的 post-test-gate 按候选提交记录（确认只对当时列出的路径与哈希生效）。
+  if (confirmation) return { ok: true, violations, approval: { userNote: confirmation.note, pending: true }, reused: false, preflightOnly: true, note };
+  const existing = findTestApproval(state, violations);
+  if (existing) return { ok: true, violations, approval: existing, reused: true, preflightOnly: true, note };
+  return { ok: false, fatal: false, violations, error: '', preflightOnly: true, note };
+}
+
 /** 只接受在 mainRoot/.trail/worktrees/<slug> 下、分支严格为 trail/<slug> 的已注册 Trail 来源 worktree。 */
 function checkSourceWorktree(mainRoot, mainBranch, slug) {
   const branch = `trail/${slug}`;
@@ -683,6 +776,7 @@ function runCommandCheck(cwd, check, logAbs, stage) {
         env: { ...process.env, TRAIL_ROOT: cwd, TRAIL_MERGE_STAGE: stage },
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...checkSpawnOptions(),
       });
     } catch (err) {
       try {
@@ -704,11 +798,9 @@ function runCommandCheck(cwd, check, logAbs, stage) {
     }
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        /* ignore */
-      }
+      // 超时必须终止整棵子进程树（Windows taskkill /T，Unix 进程组），只停外层 shell 会留下
+      // 继续运行的测试进程，导致“日志已跑完却记超时”的假失败。
+      killProcessTree(child);
       killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
@@ -756,17 +848,19 @@ function runCommandCheck(cwd, check, logAbs, stage) {
   });
 }
 
-async function runCheckSet(rt, state, cwd, stage, checks) {
+async function runCheckSet(rt, state, cwd, stage, checks, { covers = null, note = '' } = {}) {
   const startedAt = localIso();
   const t0 = Date.now();
   const results = [];
-  console.log(info(`合并检查 [${stage}]：${checks.length} 项`));
+  console.log(info(`合并检查 [${stage}]：${checks.length} 项${note ? `（${note}）` : ''}`));
   for (let i = 0; i < checks.length; i += 1) {
     const check = checks[i];
     const logAbs = path.join(rt.logsDir, `${Date.now()}-${stage}-${i + 1}-${safeName(check.name)}.log`);
-    console.log(`→ [${stage}] ${check.name}：${check.cmd}（cwd ${cwd}）`);
+    const coverText = Array.isArray(check.covers) && check.covers.length ? ` · 覆盖 ${check.covers.join('+')}` : '';
+    console.log(`→ [${stage}] ${check.name}：${check.cmd} · 超时 ${check.timeoutMs}ms${coverText}（cwd ${cwd}）`);
     const r = await runCommandCheck(cwd, check, logAbs, stage);
     r.log = path.relative(rt.base, logAbs).split(path.sep).join('/');
+    if (Array.isArray(check.covers)) r.covers = [...check.covers];
     if (r.tail.length > 2000) r.tail = r.tail.slice(-2000);
     results.push(r);
     console.log(`${r.passed ? ok('通过') : bad('失败')} ${r.name} · exit ${r.exitCode}${r.signal ? ` · signal ${r.signal}` : ''}${r.timedOut ? ' · 超时' : ''} · ${(r.durationMs / 1000).toFixed(1)}s · log ${r.log}`);
@@ -775,7 +869,21 @@ async function runCheckSet(rt, state, cwd, stage, checks) {
     }
   }
   const passed = results.length === checks.length && results.every((r) => r.passed);
-  const run = { stage, startedAt, durationMs: Date.now() - t0, passed, checks: checks.map((c) => ({ name: c.name, cmd: c.cmd, timeoutMs: c.timeoutMs })), results };
+  const run = {
+    stage,
+    startedAt,
+    durationMs: Date.now() - t0,
+    passed,
+    ...(Array.isArray(covers) ? { covers: [...covers] } : {}),
+    ...(note ? { note } : {}),
+    checks: checks.map((c) => ({
+      name: c.name,
+      cmd: c.cmd,
+      timeoutMs: c.timeoutMs,
+      ...(Array.isArray(c.covers) ? { covers: [...c.covers] } : {}),
+    })),
+    results,
+  };
   if (!Array.isArray(state.runs)) state.runs = [];
   state.runs.push(run);
   return run;
@@ -917,23 +1025,28 @@ function finalizeSuccess({ mainRoot, rt, state, candidateHead, slug }) {
   delete state.leftover;
   saveState(rt, state);
   console.log(ok(`已安全合并 ${state.sourceBranch} → ${state.mainBranch}（快进到 ${short(newHead)}）；来源提交 ${short(state.sourceHead)} 与主分支起点 ${short(state.onto)} 都在主分支历史中。`));
-  console.log(`  基线检查与合并后配置检查全部通过；隔离 worktree 已删除，来源 worktree 与分支保留。`);
+  console.log(`  候选检查（已覆盖冻结基线与合并后配置，同名只执行一次）全部通过；隔离 worktree 已删除，来源 worktree 与分支保留。`);
   console.log(`  下一步：在主工作树运行 node .trail/trail.mjs cleanup ${slug}（先加 --dry-run 查看）清理来源 worktree 与已合入分支。`);
   return 0;
 }
 
 /**
- * 合并后在隔离候选上完整重跑冻结的基线清单，再运行合并后配置的 checks。
+ * 合并后在隔离候选上按集合合并执行检查：冻结基线清单与合并后配置按名字去重，同一候选只跑一次；
+ * 合并后配置新增的检查也执行，同名项取更严格超时并同时记为覆盖基线。覆盖清单记录到状态，
+ * 必须基线集合与合并后配置集合全部有通过结果才快进。
  * 初次合并（post-merge-*）与 --continue 重验（recheck-*）共用；任何失败都停在隔离区，主分支不变。
  */
 async function verifyAndFinalize({ mainRoot, rt, state, candidateHead, slug, mode, confirmation = null }) {
   const initial = mode === 'initial';
   const label = initial ? '合并后' : '重验';
-  const baseStage = initial ? 'post-merge-baseline' : 'recheck-baseline';
-  const cfgStage = initial ? 'post-merge-config' : 'recheck-config';
+  const candidateStage = initial ? 'post-merge' : 'recheck';
+  // 每次进入候选检查都先同步当前候选并清掉上一阶段的冲突/错误残留：
+  // 之后 --status 显示的候选与原因必须对应当前这次候选，不能是上一轮试合并的旧信息。
+  state.candidateSha = candidateHead;
+  state.conflictFiles = [];
+  state.error = '';
   state.status = 'checking';
   state.phase = 'post';
-  state.conflictFiles = [];
   saveState(rt, state);
   const cfg = readChecksFromRef(rt.candidateDir, 'HEAD', initial ? '合并结果' : '候选提交');
   if (!cfg.ok) {
@@ -960,6 +1073,10 @@ async function verifyAndFinalize({ mainRoot, rt, state, candidateHead, slug, mod
   }
   state.mergedChecks = cfg.checks;
   state.lockedChecks = mergeCheckList(lockedBefore, cfg.checks);
+  state.candidateCovers = {
+    baseline: (lockedBefore || []).map((c) => c.name),
+    merged: cfg.checks.map((c) => c.name),
+  };
   saveState(rt, state);
   const testGate = evaluateTestChangesGate({ root: rt.candidateDir, state, candidateSha: candidateHead, confirmation });
   if (!testGate.ok) {
@@ -1000,8 +1117,21 @@ async function verifyAndFinalize({ mainRoot, rt, state, candidateHead, slug, mod
       console.log(`  既有测试文件修改沿用已有用户确认（${testGate.approval.userNote}）；哈希与路径未变化。`);
     }
   }
-  const baselineRun = await runCheckSet(rt, state, rt.candidateDir, baseStage, state.frozenChecks);
-  const configRun = await runCheckSet(rt, state, rt.candidateDir, cfgStage, cfg.checks);
+  const plan = candidateCheckPlan(lockedBefore, cfg.checks);
+  const candidateNote = `同一候选只执行一次：覆盖冻结基线 ${lockedBefore.length} 项与合并后配置 ${cfg.checks.length} 项中的 ${plan.length} 项`;
+  console.log(info(`候选检查覆盖：冻结基线 [${(state.candidateCovers.baseline || []).join('、') || '—'}]；合并后配置 [${(state.candidateCovers.merged || []).join('、') || '—'}]；合并后共执行 ${plan.length} 项（同名不重复）`));
+  const candidateRun = await runCheckSet(rt, state, rt.candidateDir, candidateStage, plan, {
+    covers: ['baseline', 'merged'],
+    note: candidateNote,
+  });
+  state.candidateCovers = {
+    baseline: (lockedBefore || []).map((c) => c.name),
+    merged: cfg.checks.map((c) => c.name),
+    executed: plan.map((c) => ({ name: c.name, cmd: c.cmd, timeoutMs: c.timeoutMs, covers: [...c.covers] })),
+    stage: candidateStage,
+    runPassed: candidateRun.passed,
+  };
+  saveState(rt, state);
   const headNow = revParse(rt.candidateDir, 'HEAD');
   if (headNow !== candidateHead) {
     state.status = 'regression';
@@ -1022,18 +1152,29 @@ async function verifyAndFinalize({ mainRoot, rt, state, candidateHead, slug, mod
     console.error(`  主分支 ${state.mainBranch} 未改动；隔离 worktree 保留在 ${rt.candidateDir}。请让检查命令不要在仓库里留下改动（trail merge 不自动提交检查产生的文件）。`);
     return 1;
   }
-  if (!baselineRun.passed || !configRun.passed) {
+  // 覆盖完整性：冻结基线的每项与合并后配置的每项都必须在这份去重清单里有结果；
+  // 理论上前面的 mergedConfigProblem 已拦住删除/改弱，这里再显式核对，避免漏跑任一集合。
+  const executedNames = new Set((candidateRun.results || []).map((r) => r.name));
+  const missingBaseline = (lockedBefore || []).map((c) => c.name).filter((n) => !executedNames.has(n));
+  const missingMerged = cfg.checks.map((c) => c.name).filter((n) => !executedNames.has(n));
+  const coverageProblem =
+    missingBaseline.length > 0
+      ? `候选检查漏跑冻结基线检查：${missingBaseline.join('、')}`
+      : missingMerged.length > 0
+        ? `候选检查漏跑合并后配置检查：${missingMerged.join('、')}`
+        : '';
+  if (coverageProblem || !candidateRun.passed) {
     state.status = 'regression';
     state.phase = 'post';
-    state.error = `${label}检查失败：${failedChecksText([baselineRun, configRun])}`;
+    state.error = coverageProblem
+      ? `${label}检查覆盖不完整：${coverageProblem}`
+      : `${label}检查失败：${failedChecksText([candidateRun])}`;
     saveState(rt, state);
     console.error(bad(`${label}检查未通过：${state.error}。主分支 ${state.mainBranch} 未改动，来源分支 ${state.sourceBranch} 未改动。`));
-    for (const run of [baselineRun, configRun]) {
-      for (const r of run.results) {
-        if (!r.passed) {
-          const logAbs = path.join(rt.base, ...String(r.log || '').split('/'));
-          console.error(`  ✗ [${run.stage}] ${r.name} · exit ${r.exitCode}${r.timedOut ? ' · 超时' : ''} · log ${logAbs}`);
-        }
+    for (const r of candidateRun.results) {
+      if (!r.passed) {
+        const logAbs = path.join(rt.base, ...String(r.log || '').split('/'));
+        console.error(`  ✗ [${candidateRun.stage}] ${r.name} · exit ${r.exitCode}${r.timedOut ? ' · 超时' : ''} · log ${logAbs}`);
       }
     }
     console.error(`  隔离 worktree：${rt.candidateDir}（候选 ${short(candidateHead)}）`);
@@ -1113,6 +1254,40 @@ async function startMerge(root, slug, confirmation = null) {
     if (!baselineTests.ok) fail(`不能开始合并：${baselineTests.error}`);
     const sourceTests = readProtectedTestTree(mainRoot, source.head, '来源分支');
     if (!sourceTests.ok) fail(`不能开始合并：${sourceTests.error}`);
+    // 测试改动预检必须发生在基线检查与创建隔离区之前：未确认时立刻用同一套提示停下，
+    // 不先白跑一整轮主分支基线；已确认（或本次没有改动既有测试）再照常进入基线。
+    // 已有记录里的用户确认（若存在且且绑定同一基线/来源提交）必须可复用：
+    // findTestApproval 会核对 baselineCommit/sourceCommit 与文件哈希，不满足时不会误放行。
+    const existingApprovals =
+      existing.exists && existing.value && Array.isArray(existing.value.testChangeApprovals)
+        ? existing.value.testChangeApprovals
+        : [];
+    const preflightState = {
+      onto: mainNow.head,
+      sourceHead: source.head,
+      testFiles: {
+        baselineCommit: mainNow.head,
+        sourceCommit: source.head,
+        baseline: baselineTests.files,
+        source: sourceTests.files,
+      },
+      testChangeApprovals: existingApprovals,
+    };
+    const preflight = preflightTestChanges(mainRoot, preflightState, source.head, confirmation);
+    if (!preflight.ok) {
+      if (preflight.fatal) fail(`不能开始合并：既有测试文件门禁预检无法验证：${preflight.error}`);
+      console.error(bad(`不能开始合并：既有测试文件改动需要用户确认（${preflight.violations.length} 个）；尚未运行基线检查，未创建隔离 worktree，主分支 ${mainNow.branch} 与来源分支 ${source.branch} 均未改动。`));
+      for (const line of testChangeGuide(slug, preflight.violations).split('\n')) console.error(`  ${line}`);
+      console.error('  确认后带着同一套参数重新运行 trail merge <slug> --allow-test-changes --user-confirmed "<用户确认原话>"；确认会按当前文件哈希绑定，并在合并后门禁再次复核。');
+      return 1;
+    }
+    if (preflight.violations.length > 0 && preflight.approval && preflight.approval.pending) {
+      console.log(`  测试改动预检：已带用户确认（${preflight.approval.userNote}），继续进入基线检查；确认留痕与哈希绑定在候选测试门禁按候选提交记录。`);
+    } else if (preflight.violations.length > 0 && preflight.approval) {
+      console.log(`  测试改动预检：沿用已有用户确认（${preflight.approval.userNote}）；哈希与路径未变化，继续进入基线检查。`);
+    } else if (preflight.note) {
+      console.log(`  测试改动预检：${preflight.note}。`);
+    }
     fs.mkdirSync(rt.base, { recursive: true });
     const add = git(mainRoot, ['worktree', 'add', '--detach', rt.candidateDir, mainNow.head], { allowFailure: true });
     if (add.status !== 0) fail(`无法创建隔离 worktree（git worktree add 失败）：${firstLine(add.stderr || add.stdout)}；主分支与来源分支未改动。`);
@@ -1395,7 +1570,34 @@ function showMergeStatus(root, slugArg, asJson) {
   }
   const state = r.value;
   if (!state || typeof state !== 'object') fail(stateCorrupt(rt, '状态内容不是对象'));
-  if (slugArg && state.slug !== slugArg) fail(`最近的合并记录是 ${state.slug || '未知'}，不是 ${slugArg}。`);
+  if (slugArg && state.slug !== slugArg) {
+    // 最近记录已完成（merged）且属于别的 slug：这是一次对别的任务的只读查询，不是阻塞。
+    // 不报错、不改 state、不 abort，明确告知该 slug 没有进行中尝试；最近记录仍如实展示。
+    if (state.status === 'merged') {
+      if (asJson) {
+        console.log(
+          `${JSON.stringify(
+            {
+              ok: true,
+              active: false,
+              status: null,
+              state: null,
+              query: { slug: slugArg, active: false, reason: `slug ${slugArg} 没有进行中的合并尝试；最近一条已完成记录属于 ${state.slug}` },
+              latest: { slug: state.slug || null, status: state.status, mergedSha: state.mergedSha || null, mergedAt: state.mergedAt || null, sourceHead: state.sourceHead || null },
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        console.log(`slug ${slugArg} 没有进行中的合并尝试（没有属于它的活动状态）。`);
+        console.log(`  最近一条合并记录属于 ${state.slug || '未知'}，已完成（merged${state.mergedSha ? ` · ${short(state.mergedSha)}` : ''}）；它不影响本查询。`);
+        console.log('  下一步：如要合并该任务，直接运行 trail merge <slug>；如要清理，运行 trail cleanup <slug>。');
+      }
+      return 0;
+    }
+    fail(`最近的合并记录是 ${state.slug || '未知'}（状态 ${state.status || '未知'}），不是 ${slugArg}；该记录尚未完成，正在占用合并尝试。继续或放弃请对它运行 trail merge ${state.slug || '<slug>'} --continue / --abort。`);
+  }
   if (asJson) {
     const active = ['running', 'checking', 'conflict', 'regression'].includes(state.status);
     let testState = null;
@@ -1448,6 +1650,13 @@ function showMergeStatus(root, slugArg, asJson) {
   console.log(`  候选：${state.candidateSha ? short(state.candidateSha) : '（尚未生成）'}${state.mergedSha ? ` · 已合入 ${short(state.mergedSha)}` : ''}`);
   console.log(`  隔离 worktree：${state.candidateDir}${exists(state.candidateDir) ? '' : '（已清理）'}`);
   console.log(`  冻结基线检查：${(state.frozenChecks || []).map((c) => `${c.name} → ${c.cmd}`).join('；')}`);
+  if (state.candidateCovers && Array.isArray(state.candidateCovers.executed)) {
+    const cov = state.candidateCovers;
+    console.log(`  候选检查覆盖：冻结基线 [${(cov.baseline || []).join('、') || '—'}] · 合并后配置 [${(cov.merged || []).join('、') || '—'}] · 阶段 ${cov.stage || '—'} · ${cov.runPassed ? '通过' : '未通过'}`);
+    for (const c of cov.executed) {
+      console.log(`    - ${c.name} → ${c.cmd} · 超时 ${c.timeoutMs}ms · 覆盖 ${(c.covers || []).join('+')}`);
+    }
+  }
   if (Array.isArray(state.testFiles?.baseline) && Array.isArray(state.testFiles?.source)) {
     console.log(`  既有测试文件基线：主分支 ${state.testFiles.baseline.length} 个 · 来源分支 ${state.testFiles.source.length} 个（按内容哈希冻结）`);
   } else {
@@ -1484,11 +1693,12 @@ export function mergeHelpText() {
   - 来源分支尚未合入主分支；同一仓库没有其他进行中或未完成的合并尝试。
 
 隔离验证流程：
+  0. 先做既有测试改动的只读预检（用 git merge-tree 计算合并结果并与冻结快照比较）：来源会改动既有测试文件而尚未取得用户确认时，立即以与后置门禁相同的提示停止；不运行基线检查、不创建隔离 worktree、不改主分支。预检通过不等于放行，后续门禁仍按候选提交复核。
   1. 用 git worktree add --detach 在 Git 公共目录的 trail-merge/worktree 建隔离 worktree（不切主工作树、不切来源 worktree），冻结主分支原配置的基线检查清单。
      同时按 Git blob 内容哈希冻结“既有测试文件与检查入口”快照：主分支起点与来源分支中 tests/、test/、__tests__/、__snapshots__/、e2e/ 下的文件，*.test.*、*.spec.*、*_test.go / test_*.py / *Test.java 等常见测试文件、*.snap 快照；测试运行器/静态检查配置（jest/vitest/playwright/cypress/ava/mocha、eslint.config.*、.eslintrc*、tsconfig.*、.mocharc.*、pytest.ini、conftest.py 等）；package.json（scripts.test 等测试/检查入口与依赖入口，整文件）；lockfile（package-lock.json、yarn.lock、pnpm-lock.yaml 等）；根/子项目 Makefile / Makefile.* / Justfile；.github/workflows/ 与 .gitlab-ci.yml、azure-pipelines.yml、Jenkinsfile 等 CI；scripts/、tools/、ci/、hack/、bin/ 下带 test/lint/check/verify/ci 的入口脚本，以及任意位置 basename 带 test 的脚本（如 scripts/run-tests.sh）。.trail/ 记录不算项目测试；普通业务源码（src/app.js 等）不冻结。允许新增测试文件。
   2. 在该隔离 worktree 对主分支当前提交（未混入来源）完整运行基线检查；基线失败或检查改动了工作区就停（baseline-failed），不能 --continue。
   3. 在隔离 worktree 做试合并（git merge --no-ff --no-edit trail/<slug>）。出现文本冲突就停（conflict）并列出冲突文件；不自动选择 ours/theirs，不自动提交。
-  4. 无冲突（或冲突已在隔离区解决并提交）后，先在候选上完整重跑冻结的基线检查清单，再运行合并后配置的全部 checks；合并后的配置不得删除基线检查、改弱其命令或缩短超时（允许新增检查，新增的也会运行）。任一项失败或检查产生未提交改动就停（regression）。
+  4. 无冲突（或冲突已在隔离区解决并提交）后，把冻结的基线检查清单与合并后配置的 checks 按名字合并成一份候选清单：同名项只执行一次，同时记为覆盖基线与合并后配置检查（超时取两者中更短者）；合并后配置新增的检查也执行一次并记为覆盖合并后配置检查。合并后的配置不得删除基线检查、改弱其命令或缩短超时（允许新增检查，新增的也会运行）；覆盖清单与每项检查的实际命令/超时写入状态。任一项失败、漏跑任一集合或检查产生未提交改动就停（regression）。
      同时检查候选对既有测试文件与检查入口的修改/删除/改名：默认拒绝（停在隔离区，列出文件与原因），主分支不变；改弱断言、删除/改名测试后再加新测试替代、删快照、改 package.json 的 scripts.test、改 Makefile/运行器配置或 CI 入口等都会被内容哈希门禁拦下。新增测试文件允许运行；普通业务文件变更不受此门禁阻止。
   5. 全部通过，且隔离 worktree 干净、候选包含主分支起点与来源分支提交、主分支与来源分支 HEAD 都与开始时一致、主工作树仍干净且在原分支，才用 git merge --ff-only 快进主分支。成功后删除隔离 worktree，保留状态供查看；来源 worktree 由 trail cleanup <slug> 清理。
 
@@ -1503,7 +1713,7 @@ export function mergeHelpText() {
 修复与重试：
   冲突或回归时停在隔离 worktree（状态与日志在 Git 公共目录的 trail-merge/）：
     - 进入隔离 worktree 解决冲突或修复回归，提交前可查看 git status / git diff；修复后 git add <文件> && git commit；
-    - 运行 trail merge <slug> --continue：要求隔离 worktree 干净、没有未提交改动与 MERGE_HEAD、候选包含主分支起点与来源分支提交、基线检查配置未被删除或放宽；重跑冻结基线检查与合并后配置检查，全部通过且主分支/来源分支未移动才快进。
+    - 运行 trail merge <slug> --continue：要求隔离 worktree 干净、没有未提交改动与 MERGE_HEAD、候选包含主分支起点与来源分支提交、基线检查配置未被删除或放宽；只重验候选这一轮（不重复已通过的合并前基线），进入检查前把 candidateSha 同步为当前候选并清掉上一阶段的错误与冲突残留；全部通过且主分支/来源分支未移动才快进。
     - 主分支或来源分支在尝试期间移动、主工作树变脏或被切分支、隔离区有未提交改动时，--continue 拒绝继续；不会用 reset/覆盖。先 --abort 再重新发起。
     - 需要修改测试、检查配置或批准范围时停下来取得用户确认并重新批准；trail merge 不提供删除/跳过/放宽既有检查的选项，也不会自动提交修复。修改既有测试文件或测试入口同样默认拒绝；只有用户明确确认原话后通过 --allow-test-changes --user-confirmed "<原话>" 显式留痕放行。
 
@@ -1513,7 +1723,8 @@ export function mergeHelpText() {
 
 查看：
   trail merge <slug> --status [--json]
-  只读显示最近/当前尝试的状态、阶段、候选、冻结基线检查、既有测试文件基线数量、测试改动/用户确认留痕、失败原因与下一步；--json 包含 testState（基线/来源/候选测试文件清单与哈希、当前改动差异）；不取锁、不改任何文件。
+  只读显示最近/当前尝试的状态、阶段、候选、冻结基线检查、候选检查覆盖（覆盖了哪些集合与每项命令/超时）、既有测试文件基线数量、测试改动/用户确认留痕、失败原因与下一步；--json 包含 testState（基线/来源/候选测试文件清单与哈希、当前改动差异）；不取锁、不改任何文件。
+  最近记录已完成（merged）且属于别的 slug 时，查询未完成 slug 不报错：文本说明该 slug 没有进行中尝试并给出最近已完成记录，--json 返回 active:false、state:null、query、latest；不得借此清理或 abort 当前记录。
 
 锁与并发：
   运行时用 <git common dir>/trail-merge/lock.json 原子独占锁（O_EXCL）。另一个合并正在进行（活 PID）时拒绝；上次进程异常退出留下的过期锁也不会自动抢占，需先 --abort 显式清理。重复运行 merge、对已完成合并重复发起或继续会被拒绝；成功合入后先 trail cleanup。

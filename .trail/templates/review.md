@@ -1,11 +1,11 @@
 # 评审：{{title}}
 
-> 由 `trail review` 自动生成骨架（重出包用 `--prepare`）；由 review 子代理依据 `review-pack.md` 与 `.agents/skills/trail-check/references/reviewer.md` 填写（只读，只写本文件）。无子代理能力时主 agent 按 trail-review 降级审查，必须在审查者与结论中注明「主 agent 降级审查（非独立）」。主 agent 据此修复后做一次 scoped 复审。
+> 由主会话运行 `trail review --prepare` 生成骨架（普通 `trail review` 只读、不出包）；由主会话派出的干净上下文 review 子代理依据 `review-pack.md` 与 `.agents/skills/trail-check/references/reviewer.md` 填写（只读、不改代码、不 commit、不 push，只写本文件）；主会话不代写 reviewer 报告。无子代理能力或主会话自评时按 trail-review 降级审查，必须在审查者与结论中注明「主 agent 降级审查（非独立）」。主 agent 据此修复后做一次 scoped 复审。
 > 评审回执由 reviewer 写：`review.md` 里必须恰好一条 trail-review 机器回执（HTML 注释内的单个 JSON），其中 scopeFingerprint、codeFingerprint、evidenceRun 原样采用 `review-pack.md`「审阅目标」一节的目标值。模板不代写回执；只查看状态的 `trail review`、`trail next`、`trail resume` 也不补写。范围、代码或证据 Run 变化后旧回执作废：主 agent 重新 `trail review --prepare`，reviewer 做 scoped 复审并替换旧回执。
-> 绑定只证明报告对应当前任务状态，不证明审查者身份或结论真实正确；硬门是流程约束，不能阻止伪造或用户同意后的 `--force --reason` 留痕越门。
+> 绑定只证明报告对应当前任务状态，不证明审查者身份、不证明评审已独立，也不证明结论真实正确；`trail review` / `next` / `close` 只校验格式、结论、未关闭项与状态绑定，不校验作者身份；硬门是流程约束，不能阻止伪造或用户同意后的 `--force --reason` 留痕越门。
 
 - 任务：`{{id}}`
-- 审查者：
+- 审查者：评审子代理（新上下文、未改实现） / 主 agent 降级审查（非独立）
 - 审查时间：
 - 结论: pending
 - 评审对象：以 `review-pack.md` 的「审阅目标」为准（范围摘要 + 代码指纹 + 证据 Run），正文对照 `git diff HEAD` / 未跟踪文件 + `brief.md` / `check.md` / `evidence.md` / `decisions.md` / `pitfalls.md` / `progress.md`

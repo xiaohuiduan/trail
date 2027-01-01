@@ -73,6 +73,11 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(snippet, /不改写 worker 报告/);
   assert.match(snippet, /worker 不再派生/);
   assert.match(snippet, /主 agent 降级审查（非独立）/);
+  assert.match(snippet, /worker 只改代码并写自己的报告，不改状态\/证据、不写回执、不设会话变量或 takeover/);
+  assert.match(snippet, /同一任务同一时刻只允许一个写阶段 worker/);
+  assert.match(snippet, /写命令（`checkpoint`\/`verify`\/`approve`\/`review --prepare`\/`close`）由主会话执行/);
+  assert.match(snippet, /worker 不改状态\/证据、不 `claim --takeover`、不设父\/他人 `TRAIL_SESSION_ID`/);
+  assert.match(snippet, /真正换会话由主会话 `trail claim <id> --takeover`/);
   assert.doesNotMatch(snippet, /新需求\/改行为：加载/);
   assert.match(snippet, /手动总结已解决的坑用 `trail-gotchas`/);
   assert.match(snippet, /无需活跃任务或 check/);
@@ -81,10 +86,10 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   }
   assert.match(snippet, /\/trail-continue/);
   for (const trigger of ['继续', '接着做', '推进下一步']) assert.ok(snippet.includes(trigger), `AGENTS.snippet 缺少续接触发词：${trigger}`);
-  assert.match(snippet, /当轮面包屑有机器建议且此后没有新的写盘\/阶段操作就直接用/);
+  assert.match(snippet, /当轮面包屑有机器建议且此后无新写盘\/阶段操作就直接用/);
   assert.match(snippet, /运行只读 `trail next`/);
   assert.match(snippet, /不用 `state\.next` 路由，它只是人读备注/);
-  assert.match(snippet, /每次阶段交接后重新判定/);
+  assert.match(snippet, /每次交接后重新判定/);
   assert.match(snippet, /无活跃任务、未批准、阻塞或缺信息、需改批准范围\/契约\/数据\/权限、收尾提交前、同一判定无新产出地重复/);
   assert.match(snippet, /`trail-resume` 只复述，不自动推进/);
   assert.match(snippet, /不自动批准、新建任务或提交/);
@@ -155,6 +160,17 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(continueSkill, /`\/trail-continue`、「继续」不等于授权提交/);
   assert.match(continueSkill, /不自动批准 brief、不自动新建任务、不自动提交/);
   assert.match(continueSkill, /任务在别的 worktree 或由其他会话持有时，按提示切目录、`claim --takeover` 或 `--worktree`（Trail 自建，不依赖宿主工具），不代它推进/);
+  // AC-12：主会话唯一写状态/证据；worker 边界与单写者；主会话记录批准；真正换会话的 takeover 仍保留。
+  assert.match(continueSkill, /主会话是唯一写状态与证据的会话/);
+  assert.match(continueSkill, /`checkpoint`\/`verify`\/`approve`\/`review --prepare`\/`close` 由主会话执行/);
+  assert.match(continueSkill, /worker 只改代码并写报告（`progress\.md`\/`check\.md`\/`review\.md`）/);
+  assert.match(continueSkill, /不改任务状态与证据、不写回执、不 `claim --takeover`、不设父会话或他人 `TRAIL_SESSION_ID`/);
+  assert.match(continueSkill, /同一任务同一时刻只允许一个写阶段 worker/);
+  assert.match(continueSkill, /前一 worker 交回并落盘后再派下一阶段/);
+  assert.match(continueSkill, /派发前主会话按需记 RED（修 bug 前 `trail verify --red`）或 fresh verify/);
+  assert.match(continueSkill, /批准只由与用户对话的持有会话记录/);
+  assert.match(continueSkill, /主会话不代写 reviewer 报告/);
+  assert.match(continueSkill, /真正换会话时由主会话 `claim --takeover`/);
   // continue 不复制 check/review 的详细判定条件。
   assert.doesNotMatch(continueSkill, /Verdict|changes-required|未关闭 Blocker|AC 覆盖|openBlocking/);
   const continueCommand = read('.zcode', 'commands', 'trail-continue.md');
@@ -211,7 +227,6 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   const reviewer = read('.agents', 'skills', 'trail-check', 'references', 'reviewer.md');
   const resume = skillText['trail-resume'];
   const debug = skillText['trail-debug'];
-  const recallSkill = skillText['trail-recall'];
   assert.match(think, /纯规则讨论不建任务/);
   assert.match(think, /普通直接做（见 AGENTS）/);
   assert.match(think, /用户确认\/更正长期规则时按 AGENTS 立即写入文档\/INDEX/);
@@ -268,8 +283,8 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(build, /不在批准范围[^\n]*改调用方保留旧行为/);
   assert.match(build, /确需改旧测试预期须记 decisions 并获用户批准/);
   assert.match(build, /失败测试[^\n]*（红）[^\n]*再改到绿/);
-  assert.match(build, /全量配置检查统一走 `trail verify`/);
-  assert.match(build, /收口 verify 前先跑 typecheck/);
+  assert.match(build, /全量配置检查走 `trail verify`/);
+  assert.match(build, /收口 verify 前先 typecheck/);
   assert.match(build, /--quiet/);
   assert.match(build, /最小可观察接缝（纯函数\/公共接口）/);
   assert.match(build, /不绑 DOM 或第三方组件内部/);
@@ -279,17 +294,23 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(build, /check\.md`\/`review\.md` 回执/);
   assert.match(build, /不加载 `trail-check`、不写 `check\.md`\/`review\.md`、不跑最终 `trail verify`、不提交/);
   assert.match(build, /结论、改动路径、阻塞项与建议下一步交回主 agent/);
+  // AC-4/AC-12：build 只改代码 + 写 progress；不运行主会话命令、不设会话变量。
+  assert.match(build, /只改代码\/测试并写 `progress\.md`/);
+  assert.match(build, /`checkpoint`\/`verify`\/`approve`\/`close`\/`review --prepare` 由主会话执行/);
+  assert.match(build, /worker 不运行、不改任务状态\/证据、不写回执、不 `claim --takeover`、不设父会话或他人 `TRAIL_SESSION_ID`/);
+  assert.match(build, /修 bug 的 RED 由主会话修复前执行 `trail verify --red --cmd "<复现命令>"`/);
+  assert.match(build, /build 不改批准文档、不绕过/);
   assert.match(debug, /同一测试\/断言连续 3 次修不过就停\*\*：先查是否绑实现细节，简化测试\/换接缝，或交已确认证据、排除的假设、怀疑的架构问题，不叠补丁/);
   assert.match(debug, /最小可观察接缝/);
   assert.match(debug, /不绑 DOM 内部/);
   // check 的验证、AC 与回执纪律。
   assert.match(check, /只读源码与测试，不改源码\/测试\/配置、不修代码，只写 `check\.md`/);
   assert.match(check, /失败写进报告返回主 agent，由 build 修复后重检/);
+  assert.match(check, /某项失败即停（`--all` 看全部失败）/);
   assert.match(check, /先读对应日志[^\n]*完整 `trail verify` 一次/);
-  assert.match(check, /某项失败即停[^\n]*--all/);
   assert.match(check, /trail-check` 机器回执/);
-  assert.match(check, /须重验并更新到最新通过 Run/);
-  assert.match(check, /目标测试[^\n]*--quiet/);
+  assert.match(check, /更新到最新通过 Run/);
+  assert.match(check, /目标测试（`--quiet`）/);
   assert.match(check, /旧调用方\/相邻入口/);
   assert.match(check, /写 check 复用已打印的摘要\/日志路径/);
   assert.match(check, /行号非必需/);
@@ -298,23 +319,32 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(check, /残余风险、未修项\/后续不能空/);
   assert.match(check, /全过或未过都把结论、报告路径、阻塞项与建议下一步交回主 agent/);
   assert.match(check, /check 不切阶段、不派单/);
-  assert.match(check, /会自动出包（写目标到 `review-pack\.md`，只写 `review\.md` 骨架/);
-  assert.match(check, /由主 agent 派 review 子代理写 `review\.md`/);
-  assert.match(check, /check 不自己派 reviewer、不写 review\.md，也不代写回执/);
+  // AC-4/AC-12：checker 不运行 review/verify 等命令；读主会话提供的证据；评审由主会话出包并派单。
+  assert.match(check, /不运行 `trail verify`\/`trail review`\/`checkpoint`\/`approve`\/`close`，不 `claim --takeover`，不设父会话或他人 `TRAIL_SESSION_ID`/);
+  assert.match(check, /`trail verify` 由主会话派发前执行/);
+  assert.match(check, /读 `evidence\.md` 最新通过 Run（`evidenceRun`）与 `logs\/`/);
+  assert.match(check, /\*\*不重复全量 verify\*\*/);
+  assert.match(check, /RED 由主会话在 build 修复前 `trail verify --red --cmd "<复现命令>"` 记录；checker 不重做 RED\/GREEN，也不运行 verify/);
+  assert.match(check, /评审由主会话 `trail review` 查询、`--prepare` 出包并派 reviewer；checker 不运行 review，不写 `review\.md`\/`review-pack\.md`/);
+  assert.match(check, /评审由主会话 `trail review` 查询、`--prepare` 出包并派 reviewer/);
+  assert.match(check, /check 不自己派 reviewer、不写 `review\.md`，也不代写回执/);
   assert.match(check, /评审未通过或回执过期只报告/);
   // reviewer 与 review worker：只写 review.md、回执格式与边界。
-  assert.match(reviewSkill, /只读、不改代码、不 commit、不 push、不跑重型构建；只写任务目录的 `review\.md`/);
+  assert.match(reviewSkill, /只读、不改代码、不 commit\/push、不跑重型构建；只写任务目录 `review\.md`/);
   assert.match(reviewSkill, /不改 `review-pack\.md` 目标字段/);
-  assert.match(reviewSkill, /降级审查必须在 `review\.md` 的审查者与结论中注明「主 agent 降级审查（非独立）」/);
+  assert.match(reviewSkill, /必须在 `review\.md` 审查者与结论注明「主 agent 降级审查（非独立）」/);
   assert.match(reviewSkill, /`结论: pass \| pass-with-notes \| changes-required`/);
-  assert.match(reviewSkill, /\[未关闭\] Blocker:` \/ `\[未关闭\] Major:/);
+  assert.match(reviewSkill, /\[未关闭\] Blocker:`\/`\[未关闭\] Major:/);
   assert.match(reviewSkill, /trail-review` 机器回执/);
   assert.match(reviewSkill, /scopeFingerprint`\/`codeFingerprint`\/`evidenceRun`/);
   assert.match(reviewSkill, /旧目标与回执失效/);
   assert.match(reviewSkill, /scoped 复审并替换回执/);
-  assert.match(reviewSkill, /绑定只证明状态关联，不证明身份/);
+  assert.match(reviewSkill, /绑定只证明状态关联，不证明身份或已独立/);
+  assert.match(reviewSkill, /主会话 `trail review --prepare` 出包后交干净 reviewer，不代写报告/);
+  assert.match(reviewSkill, /门禁只校验格式、结论、未关闭项与状态绑定，不校验作者/);
+  assert.match(reviewSkill, /不运行 `trail verify`\/`checkpoint`\/`approve`\/`close`\/`claim --takeover`，不设会话变量/);
   assert.doesNotMatch(reviewSkill, /派干净上下文|派 build 修|重跑 `trail verify`/);
-  assert.match(reviewer, /只写任务目录的 `review\.md`/);
+  assert.match(reviewer, /只写任务目录 `review\.md`/);
   assert.match(reviewer, /主 agent 降级审查（非独立）/);
   assert.match(reviewer, /结论: pass \| pass-with-notes \| changes-required/);
   assert.match(reviewer, /\[未关闭\] Blocker:/);
@@ -323,6 +353,9 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(reviewer, /trail-review/);
   assert.match(reviewer, /scopeFingerprint/);
   assert.match(reviewer, /绑定只证明状态关联，不代表身份认证/);
+  assert.match(reviewer, /评审包由主会话 `trail review --prepare` 生成，不代写本报告/);
+  assert.match(reviewer, /不运行 `trail verify`\/`checkpoint`\/`approve`\/`close`\/`claim --takeover`，不设父会话或他人 `TRAIL_SESSION_ID`/);
+  assert.match(reviewer, /也不证明已独立/);
 
   // A2/A5：finish 明确知识路径外文件重验；continue 的漏 checkpoint 恢复见上。
   assert.match(finishSkill, /默认 `knowledgePaths` 不含 `AGENTS\.md`/);
@@ -398,6 +431,12 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(readme, /`trail cleanup`（`--dry-run` 只列出）安全清理 Trail 自建 worktree/);
   assert.match(readme, /不提供强制删除/);
   assert.match(readme, /没有文件锁或操作系统级互斥/);
+  // AC-4/AC-12：README 写清主会话唯一写状态/证据、worker 边界、单写者与真正换会话 takeover。
+  assert.match(readme, /worker（builder \/ checker \/ reviewer 子代理）不写任务状态与证据/);
+  assert.match(readme, /`checkpoint`、`verify`、`approve`、`review --prepare`、`close` 由与用户对话、持有任务的主会话执行/);
+  assert.match(readme, /worker 不设置或伪造父会话\/他人的 `TRAIL_SESSION_ID`，也不 `claim --takeover`/);
+  assert.match(readme, /真正换会话的主会话仍可 `claim --takeover`/);
+  assert.match(readme, /同一任务同一时刻只允许一个写阶段 worker/);
 
   // AC-7：README 写清 12 个宿主、安装选择、每宿主 hook 方式/事件/信任步骤、会话表与未实测边界。
   for (const phrase of [
@@ -482,6 +521,13 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   assert.match(help, /宿主与自动 hook（12 个：/);
   assert.match(help, /TRAIL_SESSION_ID（显式）> DSH_SESSION_ID > ZCODE_SESSION_ID > CODEX_THREAD_ID > CLAUDE_CODE_SESSION_ID > CLAUDE_SESSION_ID/);
   assert.match(help, /--no-hooks 跳过全部自动 hook/);
+  // AC-4/AC-12：--help 也写明主会话唯一写状态/证据、worker 边界与单写者。
+  assert.match(help, /主会话是唯一写状态与证据的会话/);
+  assert.match(help, /checkpoint、verify、approve、review --prepare、close 由主会话执行/);
+  assert.match(help, /worker 只改代码并写自己的报告/);
+  assert.match(help, /不改任务状态与证据、不写回执、\s*\n?\s*不 claim --takeover、不设父会话或他人 TRAIL_SESSION_ID/);
+  assert.match(help, /同一任务同一时刻只允许一个写阶段 worker/);
+  assert.match(help, /修 bug 的 RED 由主会话在修复前记录/);
   // 新的宿主开关：共享帮助、两份安装帮助与两份文档都说明规范开关与无默认行为，不再推荐 --host。
   assert.match(help, /trail init --<宿主> 用规范开关选择一个或多个宿主/);
   assert.match(help, /没有默认宿主/);
@@ -594,9 +640,34 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
   for (const phrase of ['批准绑定范围', '检查绑定最新证据', '评审绑定明确目标', '旧活动任务缺 approved_scope', '读命令不代写回执', '不证明真实身份']) {
     assert.ok(helpText().includes(phrase), `--help 缺绑定说明：${phrase}`);
   }
-  assert.match(readme, /已有 `review\.md` 时，普通 `trail review`、`trail next`、`trail resume` 只读/, 'README 的普通 review 只读说明需要限定「已有 review.md 时」');
-  assert.match(readme, /\| `review \[--prepare\]` \| 已有 `review\.md` 时只读查看评审要求/, 'README 命令表需要把 review 只读限定为已有 review.md 时');
-  assert.match(helpText(), /已有 review\.md 时只读查看独立评审要求\/状态/, '--help 需要把 review 只读限定为已有 review.md 时');
+  // M2：普通 review 一律只读（不再"首次需要评审自动出包"），只有 --prepare 写入且仍检查归属。
+  assert.match(readme, /普通 `trail review`、`trail next`、`trail resume` 一律只读：不出新目标、不补回执、不写 `review-pack\.md` 或 `review\.md`，也不因任务归属拒绝；只有显式 `trail review --prepare` 才写入（仍检查任务归属）/, 'README 应说明普通 review 一律只读、只有 --prepare 写入并检查归属');
+  assert.match(readme, /\| `review \[--prepare\]` \| 默认只读：查看评审要求、结论与绑定状态，不写 `review-pack\.md` \/ `review\.md`，也不因任务归属拒绝；`--prepare` 是唯一写入口/, 'README 命令表应说明 review 默认只读、--prepare 唯一写入口');
+  assert.match(helpText(), /默认只读：显示评审要求\/结论\/绑定状态，不写 review-pack\.md 或 review\.md，也不因任务归属拒绝（任何会话可查询）/, '--help 应说明 review 默认只读且不检查归属');
+  assert.match(helpText(), /--prepare：唯一写入口；[^\n]*仍检查任务归属/, '--help 应说明 --prepare 仍检查任务归属');
+  assert.doesNotMatch(readme, /首次需要评审且尚无 `review\.md` 时自动出包|首次缺 `review\.md` 时普通 `trail review` 也会出包/, 'README 不应再声称普通 review 自动出包');
+  // M4/M6/M1/M5 的 README 与 help 同步。
+  assert.match(readme, /`--worktree` 是显式高级选项：由 Trail 自己调用 Git 从 HEAD 在 `\.trail\/worktrees\/<slug>\/` 建独立 worktree\/分支（不依赖宿主工具的 worktree 能力），不读取也不要求主工作区干净/, 'README 应说明 --worktree 从 HEAD 开始、不要求工作区干净');
+  assert.match(readme, /`--allow-dirty` 只适用于普通 `new`，与 `--worktree` 不能同用/, 'README 应说明 --allow-dirty 只适用于普通 new');
+  assert.match(readme, /从 linked worktree 再 `--worktree` 会被拒绝并提示到主工作树创建/, 'README 应说明嵌套 worktree 被拒');
+  assert.match(helpText(), /--worktree：[^\n]*不读取也不要求主工作区干净/, '--help 应说明 --worktree 不要求工作区干净');
+  assert.match(helpText(), /从 linked worktree 再 --worktree 会被拒绝，请到主工作树创建/, '--help 应说明嵌套 worktree 被拒');
+  assert.match(readme, /本地 CLI 版本从安装来源读取/, 'README 应说明本地版本读取来源');
+  assert.match(readme, /自举仓库（存在 `package\.json` 且 `\.trail` 在包内）取 `package\.json` 的 `version`；安装到别的项目后取 `\.trail\/\.install-manifest\.json` 的 `kitVersion`/, 'README 应说明版本来源两个布局');
+  assert.match(readme, /两者都读不到时显示「版本未知」/, 'README 应说明读不到版本时显示未知');
+  assert.match(readme, /归档重命名失败（例如目标被占用）时，任务目录留在 `\.trail\/tasks\/`、`state\.md` 不写成 archived\/done、不写 journal 也不提交，修复占用后可直接重试 `trail close`/, 'README 应说明 close 归档失败回滚');
+  assert.match(readme, /`trail merge <slug> --status \[--json\]`[^\n]*最近一条记录已完成（`merged`）且属于别的 slug 时，查询未完成 slug 不报错/, 'README 应说明 status 对已完成别 slug 的只读查询');
+  assert.match(readme, /把冻结的基线检查清单与合并后配置的 `checks` 按名字合并成一份候选清单：同名检查只执行一次/, 'README 应说明合并候选检查去重');
+  // M1：主 --help 的合并说明与 README / merge --help 一致，写清候选阶段按名字合并、同名只执行一次，不再说「完整重跑」两套检查。
+  assert.match(help, /按名字合并[^\n]*同名检查只执行一次/, '--help 应说明候选检查按名字合并、同名检查只执行一次');
+  assert.match(help, /新增检查只覆盖合并后配置/, '--help 应说明新增检查只覆盖合并后配置');
+  assert.doesNotMatch(help, /合并后完整重跑冻结基线清单与合并后配置检查/, '--help 不应再声称合并后完整重跑冻结基线清单与合并后配置检查');
+  // M1：全局 bin --help 的 merge 段与主 --help 同口径，写清候选检查按名字合并、同名只执行一次，不再说「完整重跑」。
+  assert.match(binHelp, /按名字合并[^\n]*同名检查只执行一次/, 'bin --help 应说明候选检查按名字合并、同名检查只执行一次');
+  assert.match(binHelp, /新增检查只覆盖合并后配置/, 'bin --help 应说明新增检查只覆盖合并后配置');
+  assert.doesNotMatch(binHelp, /完整重跑\s*冻结基线/, 'bin --help 不应再声称完整重跑冻结基线与合并后配置检查');
+  assert.match(readme, /每项检查同时记录实际 `cmd` 与生效 `timeoutMs`/, 'README 应说明 evidence 记录 cmd/timeoutMs');
+  assert.match(readme, /超时终止整个子进程树（Windows `taskkill \/T`，类 Unix 进程组）/, 'README 应说明超时终止进程树');
   assert.match(think, /approved_scope/);
   assert.match(continueSkill, /approved_scope/);
   assert.match(reviewer, /trail-review/);
@@ -642,6 +713,7 @@ test('agent-facing 文档保持精简，但不能丢用户流程与关键纪律'
     assert.ok(voice.includes(phrase), `voice 模板缺少硬规则/关键约定：${phrase}`);
   }
   assert.doesNotMatch(voice, /\*\*好例（journal）\*\*/, 'voice 模板不内嵌长对照例，例子放 voice-examples.md');
+
   const voiceExamples = read('.trail', 'templates', 'voice-examples.md');
   for (const phrase of ['好例 / 反例', '过于简洁', '生造词和黑话', '废话太多', '把判断写成事实', '替用户拍板']) {
     assert.ok(voiceExamples.includes(phrase), `voice-examples 模板缺少：${phrase}`);

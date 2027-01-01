@@ -235,10 +235,16 @@ test('trail next 判定表：批准、阻塞、阶段、检查、证据与评审
     writeCheck(repo, id);
     expectAction(getNext(repo), 'trail-review');
 
-    // review 存在但仍是 pending 骨架 → review；changes-required 或未关闭 Major → build。
+    // 普通 review 只读、不出包；显式 --prepare 才写 review.md 骨架（仍 pending）→ review。
     r = runTrail(repo, ['review', id]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout, /已生成评审包/);
+    r = runTrail(repo, ['review', '--prepare', '--task', id]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /已生成评审包/);
+    r = runTrail(repo, ['review', id]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /结论：pending/);
     next = getNext(repo);
     expectAction(next, 'trail-review');
     assert.match(next.reason, /pending|尚未完成|未出有效结论/);

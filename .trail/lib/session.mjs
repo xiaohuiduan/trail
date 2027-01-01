@@ -216,19 +216,22 @@ function notWritableMessage(taskId, info, session) {
   if (info.state === 'invalid') {
     return (
       `任务 ${taskId} 的归属文件 ${ownerFileRel(taskId)} 损坏或字段非法（归属未知），默认拒绝写操作（读命令不受影响）。\n` +
-      `  修复该文件，或设置/确认 TRAIL_SESSION_ID 后运行 \`node .trail/trail.mjs claim ${taskId} --takeover\` 重新登记归属。`
+      `  若你是执行该任务的 worker：不要改归属、不要设置或伪造会话变量；把结论交回持有任务的主会话，由它在归属文件修复后用 \`node .trail/trail.mjs claim ${taskId} --takeover\` 重新登记归属。\n` +
+      `  若你确实换了主会话：修复该文件后运行 \`node .trail/trail.mjs claim ${taskId} --takeover\` 重新登记归属。`
     );
   }
   const holder = ownerLabel(info, session);
   if (!session) {
     return (
       `任务 ${taskId} 当前由${holder}持有；当前未识别会话，不能写它（未设置 TRAIL_SESSION_ID 或宿主会话变量）。\n` +
-      `  请切回持有它的会话；或设置 TRAIL_SESSION_ID 后运行 \`node .trail/trail.mjs claim ${taskId} --takeover\` 登记归属。`
+      `  若你是 worker：不要设置父会话或他人的 TRAIL_SESSION_ID 来绕过；把结论交回持有任务的主会话，由它写状态与证据。\n` +
+      `  若你是真正换会话的主会话：先设置本会话的 TRAIL_SESSION_ID（或使用带宿主会话变量的环境），再运行 \`node .trail/trail.mjs claim ${taskId} --takeover\` 登记归属。`
     );
   }
   return (
     `任务 ${taskId} 当前由${holder}持有，不是当前会话（${sessionLabel(session)}）。\n` +
-    `  要接管请运行 \`node .trail/trail.mjs claim ${taskId} --takeover\`；或切回持有它的会话。任务记录与证据本次均未改动。`
+    `  若你是 worker：不要用 claim --takeover 抢归属，也不要改 TRAIL_SESSION_ID；把结论交回持有任务的主会话，由它执行 checkpoint / verify / approve / review --prepare / close。\n` +
+    `  若你是真正换会话的主会话：运行 \`node .trail/trail.mjs claim ${taskId} --takeover\` 接管；或切回持有它的会话。任务记录与证据本次均未改动。`
   );
 }
 

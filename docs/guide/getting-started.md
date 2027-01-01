@@ -50,7 +50,7 @@ trail init --dsh --codex
 
 宿主只能通过 12 个规范开关选择，可任意组合：`--dsh`、`--zcode`、`--claude-code`、`--codex`、`--opencode`、`--trae`、`--codebuddy`、`--qoder`、`--minimax`、`--pi`、`--omp`、`--kimi`。没有默认宿主：首次安装只装所选宿主的专属文件；之后再用 `--<宿主>` 追加，只添加新宿主，不删除已有 skill、规则或 hook。不接受 `--host <id>`、宿主别名开关（如 `--claude`、`--mcode`）、位置参数或 `trail --init`。非交互环境（管道、CI、Agent 调用）或 `--dry-run` 没有给宿主开关时不会等待选择框，而是报错并以退出码 2 结束（提示至少选择一个宿主并给出示例），不写任何文件。`--dry-run`、`--check`、`--help` 也不会进入选择框；`--check` 只读检查，不能与 `--uninstall` 同时用（互斥，退出 2、不写文件）；`--uninstall` / `--update` 不属于 `trail init`（卸载用 `trail uninstall`，刷新受管文件用 `trail update`；与 init 同用退出 2 且不写任何文件）。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非给了宿主开关）。`--zcode`（含 `--dsh --zcode`）仍自动合并目标已有的非 Trail ZCode hooks，只给 `--dsh` 而不给 `--zcode` 时跳过 ZCode hooks。
 
-`--no-hooks` 跳过全部自动 hook 安装，`--no-zcode-hooks` 只跳过 ZCode。`--target <目录>` 可以在别处指定仓库根，也可以指向仓库的子目录或 linked worktree（安装会落到所在工作树根）。安装成功后，`trail init` 会把目标仓库的主工作树根自动登记到面板索引 `~/.trail/panel-repos.json`（与 `trail panel --add-repo` 同格式；已登记不重复写；索引损坏不覆盖，只警告并给修复命令；登记失败不改安装退出码）。所以装完就能直接 `trail panel --all-repos --port 0` 或让 DSH 的 Trail 面板看到这个项目。`--dry-run`、`--check`、参数错误、Trellis 迁移中止、受管冲突退出 1、`trail uninstall`、`trail update` 都不写索引。初始化完成后提交一次：
+`--no-hooks` 跳过全部自动 hook 安装，`--no-zcode-hooks` 只跳过 ZCode。`--target <目录>` 可以在别处指定仓库根，也可以指向仓库的子目录或 linked worktree（安装会落到所在工作树根）。安装成功后，`trail init` 会把目标仓库的主工作树根自动登记到面板索引 `~/.trail/panel-repos.json`（与 `trail panel --add-repo` 同格式；已登记不重复写；索引损坏不覆盖，只警告并给修复命令；登记失败不改安装退出码）。所以装完就能直接 `trail panel --all-repos --port 0` 或让 DSH 的 Trail 面板看到这个项目。`--dry-run`、`--check`、参数错误、Trellis 迁移中止、受管冲突退出 1、`trail uninstall`、`trail update` 都不写索引。首次安装完成后提交一次（安装器只在首次安装或存在未提交安装改动时提示这条命令；非首次且已提交的 `trail update`/重跑不再提示）：
 
 ```bash
 git add -A && git commit -m "chore: install trail"
