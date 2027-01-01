@@ -8,15 +8,16 @@ import { parseArgs } from '../.trail/lib/util.mjs';
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INSTALLER = path.join(PKG_ROOT, 'install.mjs');
-let pkgVersion = '0.1.0';
+let pkgVersion = null;
 try {
-  pkgVersion = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8')).version || pkgVersion;
+  pkgVersion = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8')).version || null;
 } catch {
-  /* keep fallback */
+  /* 读不到版本时下面显示「版本未知」，不编造旧版本号 */
 }
+const displayVersion = pkgVersion || '版本未知';
 
 function helpText() {
-  return `Trail ${pkgVersion} — 仓库内、可续接的个人 AI 编码工作流
+  return `Trail ${displayVersion} — 仓库内、可续接的个人 AI 编码工作流
 
 用法：trail <命令> [参数]
 
@@ -84,8 +85,9 @@ function helpText() {
   trail merge <slug> [--continue | --abort | --status [--json]]
              [--allow-test-changes --user-confirmed "<用户明确确认的原话>"]
     只在主工作树运行：安全合并已收尾的 Trail worktree 任务（trail/<slug>）到主分支。
-    在 Git 公共目录 trail-merge/worktree 的隔离 worktree 先跑主分支基线检查，再试合并并完整重跑
-    冻结基线检查与合并后配置检查；全部通过且主分支/来源分支未移动、主工作树干净、隔离区干净
+    在 Git 公共目录 trail-merge/worktree 的隔离 worktree 先跑主分支基线检查，再试合并；候选阶段把
+    冻结基线清单与合并后配置检查按名字合并：同名检查只执行一次（同时覆盖基线与合并后配置，超时取更短者），
+    新增检查只覆盖合并后配置；全部通过、覆盖完整且主分支/来源分支未移动、主工作树干净、隔离区干净
     才 git merge --ff-only。冲突或回归停在隔离区，修复并提交后用 --continue 重验，--abort
     丢弃隔离结果（不碰主分支、来源分支或其它 worktree）；不自动解决冲突，不删除或放宽既有检查。
     既有测试文件与检查入口（package.json、lockfile、Makefile、运行器配置、CI、scripts/*test*）按主分支/来源内容哈希冻结：修改/删除/改名默认拒绝并列出文件；新增测试与普通业务源码变更允许；
@@ -472,7 +474,7 @@ function main() {
     return 0;
   }
   if (['--version', '-v', 'version'].includes(argv[0])) {
-    console.log(pkgVersion);
+    console.log(displayVersion);
     return 0;
   }
   let cmd = argv[0];

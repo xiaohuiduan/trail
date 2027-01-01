@@ -76,16 +76,44 @@ function snapshotTree(root) {
   return out;
 }
 
-function httpRequest(url, { method = 'GET', timeoutMs = 8000 } = {}) {
+/**
+ * 就绪重试的 HTTP 请求：仍保留超时与功能断言，但不再用过紧的 8 秒单次超时。
+ * 面板进程在并行负载下可能稍晚接受连接，或第一次请求在连接建立前失败；
+ * 对连接类/超时类错误按小退避重试，直到 timeoutMs 总预算耗尽才失败。
+ * 明确的 HTTP 响应（2xx/4xx/5xx）不重试，直接返回。
+ */
+function httpRequest(url, { method = 'GET', timeoutMs = 30000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
-    const req = http.request(url, { method, timeout: timeoutMs }, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
-    });
-    req.on('timeout', () => req.destroy(new Error('HTTP 请求超时')));
-    req.on('error', reject);
-    req.end();
+    const attempt = (n) => {
+      let settled = false;
+      const remaining = Math.max(500, deadline - Date.now());
+      const req = http.request(url, { method, timeout: remaining }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') });
+        });
+        res.on('error', onError);
+      });
+      const onError = (err) => {
+        if (settled) return;
+        const transient = ['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN'].includes(err && err.code) || /超时/.test(String(err && err.message));
+        const left = deadline - Date.now();
+        if (transient && left > 250 && n < 12) {
+          setTimeout(() => attempt(n + 1), Math.min(200 + n * 150, 600));
+          return;
+        }
+        settled = true;
+        reject(err);
+      };
+      req.on('timeout', () => req.destroy(new Error('HTTP 请求超时')));
+      req.on('error', onError);
+      req.end();
+    };
+    attempt(1);
   });
 }
 

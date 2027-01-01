@@ -2034,13 +2034,59 @@ function doInstall(target, flags) {
   }
   console.log('');
   console.log('下一步：');
-  console.log('  0) 首次安装：先 git add -A && git commit -m "chore: install trail"（否则 trail new 会因脏工作区拒绝；--worktree 也需 HEAD 含 .trail）。');
+  // 只在首次安装（目标原先没有安装清单）或存在未提交的安装改动时提示先提交；
+  // 非首次且安装结果已提交时重跑安装器/trail update 不再打印这条提示，退出码不变。
+  const createdUserFiles = userFiles.filter((u) => u.action === 'create').map((u) => u.rel);
+  const firstInstall = prev === null;
+  const uncommittedInstallChanges = hasUncommittedInstallChanges(target, files, createdUserFiles);
+  if (firstInstall || uncommittedInstallChanges) {
+    console.log('  0) 首次安装：先 git add -A && git commit -m "chore: install trail"（否则 trail new 会因脏工作区拒绝；--worktree 也需 HEAD 含 .trail）。');
+  }
   console.log('  1) 运行 node .trail/trail.mjs doctor 自检（在目标项目根）。');
   console.log('  2) 检查 .trail/config.json 的 checks（默认空数组，手动配置检查命令后 trail verify 会运行它们）。');
   console.log('  3) 自动 hook 已写入对应宿主配置；按 doctor 提示在宿主里审阅/信任或启用（安装器不写宿主的用户级配置；trail init 成功时只写 Trail 面板索引 ~/.trail/panel-repos.json，详见 README）。');
   console.log('  4) 新需求说「用 trail-think 整理需求」，或 /trail-think；小修直接改完 trail close --quick ...。');
   if (counts.self) console.log(`  （其中 ${counts.self} 个文件是 kit 自身，无需复制，已登记到 manifest。）`);
   return conflicts > 0 && !dry ? 1 : 0;
+}
+
+/**
+ * 安装结果里是否还有未提交的改动（受管文件、AGENTS.md、已生成的用户文件、hook 配置）。
+ * 用于决定是否打印「首次安装先 commit」提示：非首次且已提交时重跑不提示。
+ * Git 不可用或查询失败按「没有」处理，不阻断安装。
+ */
+function hasUncommittedInstallChanges(target, managedFiles, createdUserFiles = []) {
+  try {
+    if (!isGitRepo(target)) return false;
+    const res = git(target, ['status', '--porcelain', '--untracked-files=all'], { allowFailure: true });
+    if (res.status !== 0) return false;
+    const managed = new Set([
+      ...Object.keys(managedFiles || {}),
+      'AGENTS.md',
+      '.zcode/config.json',
+      '.claude/settings.json',
+      '.codex/hooks.json',
+      '.trae/hooks.json',
+      '.codebuddy/settings.json',
+      '.qoder/settings.json',
+      '.minimax/hooks.json',
+      '.pi/settings.json',
+      '.opencode/package.json',
+    ]);
+    const created = new Set(createdUserFiles);
+    for (const line of String(res.stdout || '').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const untracked = line.startsWith('??');
+      let relPath = line.slice(3).trim();
+      const arrow = relPath.indexOf(' -> ');
+      if (arrow >= 0) relPath = relPath.slice(arrow + 4);
+      relPath = relPath.replace(/^"|"$/g, '').split(path.sep).join('/');
+      if (managed.has(relPath) || (untracked && created.has(relPath))) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';

@@ -270,9 +270,10 @@ test('归属文件：多个进程并发独占创建只有一方成功', async ()
       `process.stdout.write(ok ? 'WON' : 'LOST');`,
     ].join('\n');
     const results = await Promise.all(
-      Array.from({ length: 6 }, (_, i) =>
-        new Promise((resolve, reject) => {
-          const child = spawn(process.execPath, ['--input-type=module', '-e', script, `raw-session-${i}`, root], {
+      Array.from({ length: 6 }, (_, i) => {
+        const raw = `raw-session-${i}`;
+        return new Promise((resolve, reject) => {
+          const child = spawn(process.execPath, ['--input-type=module', '-e', script, raw, root], {
             stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: true,
           });
@@ -287,17 +288,30 @@ test('归属文件：多个进程并发独占创建只有一方成功', async ()
           child.on('error', reject);
           child.on('close', (code) => {
             if (code !== 0) reject(new Error(`child exit ${code}: ${err}`));
-            else resolve(out.trim());
+            else resolve({ raw, out: out.trim() });
           });
-        }),
-      ),
+        });
+      }),
     );
-    assert.equal(results.filter((r) => r === 'WON').length, 1, `只能一方成功：${results.join(',')}`);
-    assert.equal(results.filter((r) => r === 'LOST').length, 5);
+    const winners = results.filter((r) => r.out === 'WON');
+    const losers = results.filter((r) => r.out === 'LOST');
+    assert.equal(winners.length, 1, `只能一方成功：${results.map((r) => `${r.raw}=${r.out}`).join(',')}`);
+    assert.equal(losers.length, 5, `其余必须全失败：${results.map((r) => `${r.raw}=${r.out}`).join(',')}`);
+    assert.ok(results.every((r) => r.out === 'WON' || r.out === 'LOST'), '子进程必须输出 WON 或 LOST');
     const final = readOwner(root, 'race-task');
     assert.equal(final.state, 'owned');
-    assert.equal(final.owner.session, resolveSession({ TRAIL_SESSION_ID: 'raw-session-0' }).key);
-    // 只有一个赢家：胜者一定能写，其余原始会话都不是持有者（确认文件没被覆盖多次）。
+    // 不写死赢家：按实际输出 WON 的子进程会话核对最终 owner，避免调度顺序变化导致 flaky。
+    const winnerKey = resolveSession({ TRAIL_SESSION_ID: winners[0].raw }).key;
+    assert.equal(final.owner.session, winnerKey, '最终 owner 必须是实际 WON 的会话');
+    // 赢家一定能写，输家都不是持有者（确认归属文件没有被覆盖多次）。
+    assert.equal(ensureTaskWritable(root, { id: 'race-task' }, resolveSession({ TRAIL_SESSION_ID: winners[0].raw })).claimed, false);
+    for (const loser of losers) {
+      assert.throws(
+        () => ensureTaskWritable(root, { id: 'race-task' }, resolveSession({ TRAIL_SESSION_ID: loser.raw })),
+        /其他会话/,
+        `${loser.raw} 不应能写`,
+      );
+    }
     const rawFile = fs.readFileSync(ownerFilePath(root, 'race-task'), 'utf8');
     assert.ok(!rawFile.includes('raw-session-'), '原始 ID 不进入归属文件');
   } finally {

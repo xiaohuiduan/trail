@@ -390,7 +390,7 @@ export function reviewGate(root, task, config, options = {}) {
         ok: false,
         state: 'needed',
         errors: [
-          `按评审规则本任务需要独立评审（${req.reason}）：待批准范围、最新证据与检查报告均有效后，运行 trail review --prepare 生成评审包（首次缺 review.md 时可自动出包），派 review 子代理写 review.md（无子代理能力时主 agent 降级审查并注明非独立）`,
+          `按评审规则本任务需要独立评审（${req.reason}）：待批准范围、最新证据与检查报告均有效后，运行 trail review --prepare 生成评审包（普通 trail review 只读、不写文件），派 review 子代理写 review.md（无子代理能力时主 agent 降级审查并注明非独立）`,
         ],
         req,
         reviewText,

@@ -1,4 +1,20 @@
-export const VERSION = '0.1.0';
+// 版本展示不再使用硬编码常量：本地 CLI 的 --version / --help / doctor 由 version.mjs
+// 从 package.json（自举仓库）或 .install-manifest.json 的 kitVersion（安装项目）读取；
+// 读不到时显示「版本未知」。这里保留常量只为兼容旧引用，值必须与 package.json 同步。
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+function syncedVersion() {
+  try {
+    const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
+    return JSON.parse(fs.readFileSync(pkg, 'utf8')).version || '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export const VERSION = syncedVersion();
 
 export const TIERS = ['quick', 'standard', 'deep'];
 export const TASK_TIERS = ['standard', 'deep'];

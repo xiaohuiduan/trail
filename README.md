@@ -30,11 +30,12 @@ trail doctor
 ```
 
 - `trail init` 会安装 `.trail/` 运行时与模板、共享的 10 个技能（`.agents/skills/trail-*`）；再按所选宿主安装：宿主技能目录（Claude Code / OpenCode / Trae / CodeBuddy / Qoder / MiniMax Code / OMP）、Claude 规则 `.claude/rules/trail.md`、自动 hook/插件/扩展，以及仅在选择 ZCode 时的 `.zcode/commands/trail-*.md` 与三个子代理定义（`trail-builder` / `trail-checker` / `trail-reviewer`）。安装成功（退出码 0）后，还会把目标仓库的主工作树根登记到面板索引 `~/.trail/panel-repos.json`（`trail panel` 读取它）；已登记不重复写，索引损坏不覆盖只警告，失败不改退出码。`--target` 可以是子目录或 linked worktree，安装会落到所在工作树根，登记的是主工作树根。详见[任务面板](#任务面板)。
+- **本地 CLI 版本从安装来源读取。** 项目内 `node .trail/trail.mjs --version`、`--help` 首行与 `doctor` 首行显示当前安装的 Trail 版本：自举仓库（存在 `package.json` 且 `.trail` 在包内）取 `package.json` 的 `version`；安装到别的项目后取 `.trail/.install-manifest.json` 的 `kitVersion`；两者都读不到时显示「版本未知」，不编造旧版本号。全局 `trail --version` 仍取全局包自身版本。
 - 宿主只能通过规范开关选择，可任意组合：`--dsh`、`--zcode`、`--claude-code`、`--codex`、`--opencode`、`--trae`、`--codebuddy`、`--qoder`、`--minimax`、`--pi`、`--omp`、`--kimi`（例如 `trail init --dsh`、`trail init --codex`、`trail init --dsh --codex`）。没有默认宿主：首次安装只装所选宿主的专属文件，已安装宿主追加不删除；不接受 `--host <id>`、宿主别名开关（如 `--claude`、`--mcode`）、位置参数或 `trail --init`。`--no-hooks` 跳过全部自动 hook，`--no-zcode-hooks` 只跳过 ZCode；规范 `--zcode`（含 `--dsh --zcode`）仍自动合并目标已有的非 Trail ZCode hooks，只给 `--dsh` 而不给 `--zcode` 时跳过 ZCode hooks；宿主清单、hook 事件与信任步骤见下方「支持的宿主与自动 hook」。
 - **交互式选择：** 在真实终端（stdin 与 stdout 都是 TTY）里运行 `trail init` 且没有给任何宿主开关时，会列出全部 12 个宿主：上下方向键移动，空格勾选/取消，回车确认，`Ctrl+C`（或 Esc）取消。首次安装全部不勾选、没有「默认」标记，必须用空格勾选至少一个再回车；重新初始化时已安装宿主会预选并保留（空格不会取消，要移除先在项目目录运行 `trail uninstall` 卸载再重装）。空选会提示并留在选择框；取消或输入结束（EOF）不写入任何文件，取消退出码 130。非交互环境（管道、CI、Agent 调用）或 `--dry-run` 没有给宿主开关时直接报错并以退出码 2 结束（提示至少选择一个宿主并给出 `--dsh` / `--codex` 示例），不写任何文件；`--dry-run`、`--check`、`--help` 不进入选择框。`--check` 只读检查，不能与 `--uninstall` 同时用（互斥，退出 2、不写文件）。`--uninstall` / `--update` 不属于 `trail init`（卸载用 `trail uninstall`，刷新受管文件用 `trail update`；与 init 同用会退出 2 且不写任何文件）。`--keep-trellis` 只控制不迁移旧 Trellis，仍会弹出选择框（除非给了宿主开关）。旧安装清单没有 `hosts` 字段时继续按 `dsh + zcode` 兼容处理，不改变已有项目；选择框不引入任何 npm 依赖，Windows PowerShell 与类 Unix 终端都使用同一套方向键 / 空格 / 回车实现；退出时恢复终端原始模式。
 - 安装器保留你的 `.trail/voice.md`、`.trail/voice-examples.md`、`.trail/INDEX.md`、`.trail/config.json` 与 `AGENTS.md` 块外内容；升级时只覆盖未被你改动过的受管文件。
 - 首次生成的 `.trail/config.json` 里 `checks` 是空数组：检查命令需手动配置，`trail init` 不会从 `package.json` 自动识别；已有配置保持原样。`trail new` 创建成功后会再警告一次空的 `checks`（不阻止创建），可先配置或临时用 `trail verify --cmd "..."`。
-- `--worktree` 是显式高级选项：工作区脏时默认先请用户 commit/stash（或显式 `--allow-dirty`）；`--worktree` 由 Trail 自己调用 Git 从 HEAD 在 `.trail/worktrees/<slug>/` 建独立 worktree/分支（不依赖宿主工具的 worktree 能力），之后要在该目录里工作，不会自动合并或清理。一个工作区一次只允许一个活跃任务；其他工作区有任务是正常并行状态。主根运行 `next` / `resume`、自动 hook 与 `NOW.md` 会发现所有已注册工作区（主工作树、`.trail/worktrees/*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录。同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令；合并后主工作树用 `trail cleanup` 安全清理已归档、干净、已合入的 Trail worktree。
+- `--worktree` 是显式高级选项：由 Trail 自己调用 Git 从 HEAD 在 `.trail/worktrees/<slug>/` 建独立 worktree/分支（不依赖宿主工具的 worktree 能力），不读取也不要求主工作区干净（主工作区的未提交改动保留在原处、不带入新 worktree；`--allow-dirty` 只适用于普通 `new`，与 `--worktree` 不能同用），之后要在该目录里工作，不会自动合并或清理。从 linked worktree 再 `--worktree` 会被拒绝并提示到主工作树创建，避免建出 cleanup/merge 管不到的嵌套目录。一个工作区一次只允许一个活跃任务；其他工作区有任务是正常并行状态。主根运行 `next` / `resume`、自动 hook 与 `NOW.md` 会发现所有已注册工作区（主工作树、`.trail/worktrees/*` 与 Git 已注册的其他 worktree）里的活跃任务并标出会话归属与目录。同一工作区已有活跃任务时 `new` 与 `close --quick` 被拒绝，`new` 会给出可直接照抄的 `--worktree` 命令；合并后主工作树用 `trail cleanup` 安全清理已归档、干净、已合入的 Trail worktree。
 - 开发本仓库时可在仓库根运行 `npm link`，随后用全局 `trail`；撤销用 `npm unlink -g @trail-workflow/trail`。也可以直接运行 `node .trail/trail.mjs <命令>`。
 
 ### 支持的宿主与自动 hook
@@ -133,8 +134,8 @@ trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调�
 
 并发单位是“一个工作区（一个 Git worktree）”，不是整个仓库：一个工作区最多一个活跃任务，不同工作区可以同时推进各自的任务。
 
-- **会话身份与归属。** 会话键由环境变量匿名计算（SHA-256 前 16 位，原始会话 ID 不落盘）：`TRAIL_SESSION_ID`（显式覆盖）> `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CODEX_THREAD_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`（Claude Code 兼容回落）。已识别会话第一次写任务时自动在 `.trail/.runtime/owners/<任务 id>.json` 登记归属（不提交）；每个已识别会话最多持有一个未归档任务。只有持有者能写（`approve` / `checkpoint` / `verify` / `review --prepare` / `close`），其他会话与未识别会话的写命令被拒绝且任务记录、证据不变；读命令不受限。新会话继续旧任务运行 `trail claim <id>`（不传 id 时要求当前工作区恰好一个活跃任务）；抢占别人的任务要 `trail claim <id> --takeover`。归属文件损坏按“归属未知”拒绝写，`doctor` 给出警告；没有 owner 文件的旧任务由已识别会话首次写时自动认领。没有会话身份时保持旧规则：一工作区一活跃任务、不启用会话归属、不写 owner 文件。
-- **`--worktree` 与提示。** `--worktree` 是显式高级选项：**由 Trail 自己调用 Git** 从 HEAD 在 `.trail/worktrees/<slug>` 创建独立 worktree 与 `trail/<slug>` 分支，不依赖当前 agent 工具内置的 worktree 能力。同一工作区已有活跃任务时 `new` 与 `close --quick` 仍被拒绝，`new` 的错误会给出可直接照抄的 `trail new <slug> --title "..." --worktree` 命令；其他工作区有任务是正常并行状态，不拦主根 `new` 与新工作区的 `--worktree`。`next` / `resume` / `status` / 自动 hook（含 ZCode）会列出全部工作区的活跃任务、会话标签（`本会话` / `其他会话 host:短哈希` / `未认领` / `归属未知`）与目录；本会话任务在别的 worktree 时给 `blocked` 切换指针（`cd` 到目录后运行 `next` / `resume`），不把别的会话任务当作本会话当前任务。无本会话任务且当前工作区空闲时 `next` 返回 `idle` 并说明其他活跃任务；未识别会话面对其他工作区唯一的活跃任务时沿用旧切换指针，多个时 `blocked` 列出并提示进入对应目录或设置 `TRAIL_SESSION_ID`。主根不代其他工作区判定、也不计算其证据指纹。发现范围是 `git worktree list --porcelain` 的全部已注册工作区（主工作树、`.trail/worktrees/*` 与宿主自建并注册到 Git 的 worktree），只纳入存在可读 `.trail/tasks/` 的；Git 查询不可用时回退扫描 `.trail/worktrees/*`，损坏/半截目录跳过。`--worktree` 不从主工作区未提交改动开始，也不会把主工作区的未提交改动带进新 worktree。
+- **会话身份与归属。** 会话键由环境变量匿名计算（SHA-256 前 16 位，原始会话 ID 不落盘）：`TRAIL_SESSION_ID`（显式覆盖）> `DSH_SESSION_ID` > `ZCODE_SESSION_ID` > `CODEX_THREAD_ID` > `CLAUDE_CODE_SESSION_ID` > `CLAUDE_SESSION_ID`（Claude Code 兼容回落）。已识别会话第一次写任务时自动在 `.trail/.runtime/owners/<任务 id>.json` 登记归属（不提交）；每个已识别会话最多持有一个未归档任务。只有持有者能写（`approve` / `checkpoint` / `verify` / `review --prepare` / `close`），其他会话与未识别会话的写命令被拒绝且任务记录、证据不变；读命令不受限（普通 `trail review` 也只读、不检查归属）。新会话继续旧任务运行 `trail claim <id>`（不传 id 时要求当前工作区恰好一个活跃任务）；抢占别人的任务要 `trail claim <id> --takeover`。**worker（builder / checker / reviewer 子代理）不写任务状态与证据**：`checkpoint`、`verify`、`approve`、`review --prepare`、`close` 由与用户对话、持有任务的主会话执行；worker 不设置或伪造父会话/他人的 `TRAIL_SESSION_ID`，也不 `claim --takeover`，被拒时把结论交回主会话（真正换会话的主会话仍可 `claim --takeover`）。归属文件损坏按“归属未知”拒绝写，`doctor` 给出警告；没有 owner 文件的旧任务由已识别会话首次写时自动认领。没有会话身份时保持旧规则：一工作区一活跃任务、不启用会话归属、不写 owner 文件。
+- **`--worktree` 与提示。** `--worktree` 是显式高级选项：**由 Trail 自己调用 Git** 从 HEAD 在 `.trail/worktrees/<slug>` 创建独立 worktree 与 `trail/<slug>` 分支，不依赖当前 agent 工具内置的 worktree 能力；它从 HEAD 开始、不要求工作区干净，也不会把主工作区的未提交改动带进新 worktree（`--allow-dirty` 只用于普通 `new`，与 `--worktree` 互斥）。从 linked worktree 里再执行 `trail new ... --worktree` 会被明确拒绝并提示到主工作树创建（嵌套二级目录不会被 `cleanup`/`merge` 识别）。同一工作区已有活跃任务时 `new` 与 `close --quick` 仍被拒绝，`new` 的错误会给出可直接照抄的 `trail new <slug> --title "..." --worktree` 命令；其他工作区有任务是正常并行状态，不拦主根 `new` 与新工作区的 `--worktree`。`next` / `resume` / `status` / 自动 hook（含 ZCode）会列出全部工作区的活跃任务、会话标签（`本会话` / `其他会话 host:短哈希` / `未认领` / `归属未知`）与目录；本会话任务在别的 worktree 时给 `blocked` 切换指针（`cd` 到目录后运行 `next` / `resume`），不把别的会话任务当作本会话当前任务。无本会话任务且当前工作区空闲时 `next` 返回 `idle` 并说明其他活跃任务；未识别会话面对其他工作区唯一的活跃任务时沿用旧切换指针，多个时 `blocked` 列出并提示进入对应目录或设置 `TRAIL_SESSION_ID`。主根不代其他工作区判定、也不计算其证据指纹。发现范围是 `git worktree list --porcelain` 的全部已注册工作区（主工作树、`.trail/worktrees/*` 与宿主自建并注册到 Git 的 worktree），只纳入存在可读 `.trail/tasks/` 的；Git 查询不可用时回退扫描 `.trail/worktrees/*`，损坏/半截目录跳过。`--worktree` 不从主工作区未提交改动开始，也不会把主工作区的未提交改动带进新 worktree。
 - **合并与清理。** 任务先在各自 worktree 里 `close` 收尾归档，再在主工作树运行 `trail merge <slug>` 安全合并（见「安全合并与清理」）；也可继续用普通 Git `git merge` / PR 合并分支，但那样不受合并门禁保护。`.trail/.gitattributes` 让 `journal/*.md` 走 `merge=union`（两边追加条目自动保留）；`NOW.md` 改为本地派生缓存、不再由 Git 跟踪（升级时从索引移除、文件保留），合并时不再产生冲突；`.trail/.runtime/` 永不进入提交；代码与知识文档冲突仍按普通 Git 手工解决（`trail merge` 只在隔离 worktree 保留冲突，不会在主工作树留下冲突）。合并后在主工作树运行 `trail cleanup`（`--dry-run` 只列出）安全清理 Trail 自建 worktree：只处理 `.trail/worktrees/<slug>` 下、任务已归档且无活跃任务、工作区干净、`trail/<slug>` 分支已合入主工作树当前分支、已注册且未 locked 的项；删除前先把该 worktree 本地保存的 `.trail/archive/` 归档与 `.trail/journal/` 条目安全合并到主工作树（`--dry-run` 只列出将迁移的记录与冲突，不写文件）：归档按任务目录完整保留，journal 按同月份文件追加缺失条目；主工作树原有其它记录不改动、同名归档内容一致不重复写、journal 已存在的同一条目或正文一致的同任务条目不重复追加，同名归档内容不同或同任务 journal 条目正文不同视为冲突；任何冲突或写入失败都不删除该项的 worktree 与分支，并保留主工作树已有记录、报告原因。合并完成后顺序是先 `git worktree remove`（不带 `--force`）确认成功后 `git branch -d trail/<slug>`，任一步失败就停止该项并报告剩余内容；不删主工作树已有记录或宿主自建 worktree，不提供强制删除。`status` / `doctor` 只读标出可清理项并提示先 `--dry-run`；`close` 在 worktree 中收尾后提示用 `trail merge` 合并、合并后运行 `cleanup`。未先 `close` 就把分支合入主根，可能让主根出现第二个活跃任务，此时仍会被同工作区守卫拦住并提示先收尾。
 - **边界。** 同一工作区里两个会话直接编辑同一批文件不受 Trail 保护（没有文件锁或操作系统级互斥）；`close` 仍提交整个当前工作区。不同 worktree 的批准、证据指纹、检查回执、评审目标与提交仍按各自工作区独立计算。
 
@@ -144,9 +145,10 @@ trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调�
 
 - **批准绑定范围。** `trail approve` 的 `--note` 必填且去除首尾空白后非空，用来照录用户明确批准的原话（只是协作记录，不证明身份）；它把范围摘要写进 `state.md` 的 `approved_scope`：Standard 取 `brief.md`，Deep 取 `brief.md`、`design.md`、`plan.md`（换行统一为 LF 后按文件名、字节长度与内容算 SHA-256；仅 CRLF/LF 差异、任务记录或 journal 变化不影响）。批准后改了范围文档，`trail next` 回到 `wait-approval`，`trail close` 拒绝并提示「批准范围已变化」；请用户看过新范围后带新 `--note` 再运行 `trail approve` 重新批准，原样重复批准会被拒。
 - **检查绑定最新证据。** `trail verify` 每次通过/失败都追加一个 Run，机器行记录 `run`、`codeFingerprint` 与 `scopeFingerprint`。检查者在 `check.md` 写一条 `<!-- trail-check {"evidenceRun": N} -->`，指向它依据的通过证据；门要求这是最新一条证据、覆盖全部配置检查、代码指纹与范围摘要都等于当前值。检查后改代码或只重跑 `trail verify`，旧回执立即过期：`trail next` 回 `trail-check`，必须更新报告并把回执改到新 Run。
-- **评审绑定明确目标。** 只有批准有效、最新证据通过且已有检查已绑定该 Run 时，主 agent 才能用 `trail review --prepare`（或首次需要评审且尚无 `review.md` 时的自动出包）生成 `review-pack.md`，机器行写入审阅目标：`scopeFingerprint` + `codeFingerprint` + `evidenceRun`。reviewer 在 `review.md` 写结论，并写一条同目标的 `<!-- trail-review {"scopeFingerprint":"…","codeFingerprint":"…","evidenceRun":N} -->` 回执。范围、代码或证据 Run 变化后旧目标与旧回执都失效：`trail next` 判 `trail-review`、`trail close` 拒绝；主 agent 重新 `--prepare` 得到新目标，reviewer 做 scoped 复审并替换回执。已有 `review.md` 时，普通 `trail review`、`trail next`、`trail resume` 只读，不出新目标、不补回执；只有首次需要评审且尚无 `review.md` 时，普通 `trail review` 才按前文生成评审包与骨架，仍不代写 reviewer 回执。
+- **评审绑定明确目标。** 只有批准有效、最新证据通过且已有检查已绑定该 Run 时，主 agent 才能用 `trail review --prepare` 生成 `review-pack.md`，机器行写入审阅目标：`scopeFingerprint` + `codeFingerprint` + `evidenceRun`。reviewer 在 `review.md` 写结论，并写一条同目标的 `<!-- trail-review {"scopeFingerprint":"…","codeFingerprint":"…","evidenceRun":N} -->` 回执。范围、代码或证据 Run 变化后旧目标与旧回执都失效：`trail next` 判 `trail-review`、`trail close` 拒绝；主 agent 重新 `--prepare` 得到新目标，reviewer 做 scoped 复审并替换回执。普通 `trail review`、`trail next`、`trail resume` 一律只读：不出新目标、不补回执、不写 `review-pack.md` 或 `review.md`，也不因任务归属拒绝；只有显式 `trail review --prepare` 才写入（仍检查任务归属），且不代写 reviewer 回执。
 - **旧任务与降级。** 缺 `approved_scope` 的旧活动任务按「尚未确认当前范围」处理：请用户确认后重新 `trail approve --note "<原话>"`，旧证据/检查要重新 `trail verify` 并写 `trail-check` 回执，旧评审要 `--prepare` 后 scoped 复审。缺少、坏 JSON、多条或指向非最新 Run 的机器行都按「未确认」处理，不猜测、不回退到更早的通过记录。已归档旧任务不被重新拦截。
 - **能证明什么。** 绑定只说明报告、检查与批准对应当前任务状态，不证明是谁批准或评审：模型仍可伪造报告，紧急时仍可用 `trail close --force --reason "<原因>"` 留痕越过（缺口写进 state 与 journal），它不是身份认证。
+- **评审独立性的边界。** 评审由主会话派出的干净上下文子代理（新会话、未改实现）填写 `review.md` 的审查者与结论；主会话不代写 reviewer 报告。没有子代理或主会话自己评审时，必须在 `review.md` 的审查者与结论中注明「主 agent 降级审查（非独立）」，不得伪称独立。`trail review` / `next` / `close` 只校验格式、结论、未关闭项与状态绑定，不验证作者身份，也不把状态绑定当作身份认证或已证明独立。
 
 ### 三档
 
@@ -166,6 +168,8 @@ trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调�
 
 宿主没有子代理能力时，主 agent 加载并执行对应阶段技能（build / check / review），阶段边界不变：check 不改源码、只写 `check.md`；review 只读、只写 `review.md`，主 agent 自己 review 时必须在 `review.md` 的审查者与结论中注明「主 agent 降级审查（非独立）」，不得伪称独立评审。
 
+**worker 边界与单写者。** `checkpoint`、`verify`、`approve`、`review --prepare`、`close` 由主会话（与用户对话、持有任务的会话）执行；worker 只改代码并写自己的报告（`progress.md`、`check.md`、`review.md`），不改任务状态与证据、不写回执、不 `claim --takeover`、不设置父会话或他人的 `TRAIL_SESSION_ID`。需要 RED 时由主会话在 build 修复前执行 `trail verify --red`；checker 读取主会话提供的最新通过 Run 与日志，不重复全量 `verify`。**同一任务同一时刻只允许一个写阶段 worker**，前一 worker 交回并落盘后再派下一阶段；批准只由与用户对话的持有会话记录，主会话不代写 reviewer 报告。真正换会话时由主会话 `claim --takeover`。
+
 ### 一次 Standard 的流程
 
 ```bash
@@ -179,23 +183,23 @@ node .trail/trail.mjs verify
 node .trail/trail.mjs close <id> --type feat
 ```
 
-需要评审时，在验证与检查都通过且已绑定最新 Run 后运行 `trail review --prepare`（首次缺 `review.md` 时普通 `trail review` 也会出包），由 reviewer 在 `review.md` 写结论和同目标 `trail-review` 回执；之后再 `trail close`。
+需要评审时，在验证与检查都通过且已绑定最新 Run 后运行 `trail review --prepare`（普通 `trail review` 只读，不会出包），由 reviewer 在 `review.md` 写结论和同目标 `trail-review` 回执；之后再 `trail close`。
 
-`close` 默认把代码、归档、journal 与晋升文档打进一个原子 commit，提交消息带任务 id。若 commit 失败，记录已归档，修正 Git 后可执行提示里的手动提交命令；不要重复 `close`。
+`close` 默认把代码、归档、journal 与晋升文档打进一个原子 commit，提交消息带任务 id。若 commit 失败，记录已归档，修正 Git 后可执行提示里的手动提交命令；不要重复 `close`。归档重命名失败（例如目标被占用）时，任务目录留在 `.trail/tasks/`、`state.md` 不写成 archived/done、不写 journal 也不提交，修复占用后可直接重试 `trail close`。
 
 ### 安全合并与清理
 
 `trail merge <slug>` 属于 Trail 核心（不依赖 DSH，也没有新增运行时依赖）。它只把已收尾的 Trail worktree 任务（来源分支 `trail/<slug>`）合并到主工作树当前分支；**所有检查通过、主分支和来源分支都未移动之前，不改主分支**。只能在主工作树运行。
 
-- **前置检查**：来源 worktree 必须存在于 `.trail/worktrees/<slug>`、已注册、未 locked、当前分支严格为 `trail/<slug>`、HEAD 与分支一致、干净且没有活跃任务、有已归档任务；主工作树必须在具名主分支上、干净（含未跟踪文件）、没有进行中的 Git 操作（`MERGE_HEAD` / rebase / cherry-pick / revert / index.lock 等）；主分支当前提交的 `.trail/config.json` 必须有非空 `checks`（名字唯一、`cmd` 非空、超时有效）；来源分支尚未合入主分支；同一仓库没有进行中或未完成的合并尝试。任一不满足就拒绝并说明原因，不创建候选。
+- **前置检查**：来源 worktree 必须存在于 `.trail/worktrees/<slug>`、已注册、未 locked、当前分支严格为 `trail/<slug>`、HEAD 与分支一致、干净且没有活跃任务、有已归档任务；主工作树必须在具名主分支上、干净（含未跟踪文件）、没有进行中的 Git 操作（`MERGE_HEAD` / rebase / cherry-pick / revert / index.lock 等）；主分支当前提交的 `.trail/config.json` 必须有非空 `checks`（名字唯一、`cmd` 非空、超时有效）；来源分支尚未合入主分支；同一仓库没有进行中或未完成的合并尝试。任一不满足就拒绝并说明原因，不创建候选。**既有测试改动的只读预检在基线检查与创建隔离区之前**：来源会修改/删除既有测试文件而尚未取得用户确认时，立刻以同一套提示（列出文件与 `--allow-test-changes --user-confirmed` 用法）停止，不跑主分支基线、不建隔离区、不改主分支；带上用户确认原话后照旧进入基线与全部门禁，确认范围仍按文件哈希绑定。
 - **隔离验证**：在 Git 公共目录（通常是主工作树 `.git/`）的 `trail-merge/worktree` 建隔离的 detached HEAD worktree；不切主工作树、不切来源 worktree，也不碰其它任务 worktree。先把主分支原配置的检查清单冻结为基线，在尚未混入来源分支的隔离 worktree 里完整运行；基线失败或检查在隔离区留下未提交改动就停（`baseline-failed`），不能 `--continue` 掩盖，主分支不变。基线通过后试合并来源分支（`git merge --no-ff --no-edit`）；有文本冲突就停在隔离区并列出冲突文件（`conflict`），不自动选择 ours/theirs，不自动提交。
 - **既有测试与检查入口冻结**：开始时按 Git blob 内容哈希记录主分支起点与来源分支中已有的测试文件与检查入口集合：`tests/`、`test/`、`__tests__/`、`__snapshots__/`、`e2e/` 下的文件；`*.test.*`、`*.spec.*`、`*_test.go`、`test_*.py`、`*Test.java` 等常见测试文件与 `*.snap` 快照；测试运行器/静态检查配置（jest/vitest/playwright/cypress/ava/mocha、`eslint.config.*`、`.eslintrc*`、`tsconfig.*`、`.mocharc.*`、`pytest.ini`、`conftest.py` 等）；`package.json`（`scripts.test` 等测试/检查脚本与依赖入口，整文件冻结）；lockfile（`package-lock.json`、`yarn.lock`、`pnpm-lock.yaml` 等）；根/子项目 `Makefile`/`Makefile.*`/`Justfile`（测试目标入口）；`.github/workflows/` 与 `.gitlab-ci.yml`、`azure-pipelines.yml`、`Jenkinsfile` 等 CI 入口；`scripts/`、`tools/`、`ci/`、`hack/`、`bin/` 下带 test/lint/check/verify/ci 的入口脚本，以及任意位置 basename 带 `test` 的脚本（如 `scripts/run-tests.sh`、`scripts/test-all.mjs`）。`.trail/` 记录与模板不算项目测试；普通业务源码（如 `src/app.js`、`src/shared.js`）不冻结。新增测试文件允许。候选必须保留这些路径与内容哈希；删除、改名、改弱断言、删快照、改 `package.json` 的 `scripts.test`、改 Makefile/运行器配置或 CI 入口等都会在合并后与 `--continue` 时被发现，停在隔离区并列出文件与原因，主分支不变。不能用“删掉旧测试再加一个空测试替代”或“保留测试文件但把测试脚本改空”绕过。
-- **合并后重验**：无冲突（或冲突已在隔离区解决并提交）后，在候选提交上先完整重跑冻结的基线检查清单，再运行合并后配置的全部 `checks`。合并后的配置**不得删除基线检查、修改其命令或缩短超时**（可新增检查，新增项也会运行）；缺少/损坏 `.trail/config.json`、空 `checks`、失败检查或检查命令改动工作区都停在隔离区（`regression`），不改主分支。
-- **修复与继续**：冲突或回归时，进入隔离 worktree 解决冲突、修复回归并提交；不要在隔离区删除或放宽既有测试/检查。改完运行 `trail merge <slug> --continue`：要求隔离 worktree 干净、没有 `MERGE_HEAD`、候选包含主分支起点与来源分支提交、基线检查配置未被删除或放宽、既有测试文件未被修改或删除；重跑冻结基线清单与合并后配置检查。需要修改测试、检查配置或批准范围时停下取得用户确认并重新批准。正常路径下 `--continue` 会在“合并后回归失败”状态后重验，而不是拿旧结果放行。
+- **合并后重验（同一候选只执行一次）**：无冲突（或冲突已在隔离区解决并提交）后，把冻结的基线检查清单与合并后配置的 `checks` 按名字合并成一份候选清单：同名检查只执行一次，结果同时记为覆盖基线与合并后配置（同名项超时取两者中更短者）；合并后配置新增的检查也会执行一次，只记为覆盖合并后配置。合并后的配置**不得删除基线检查、修改其命令或缩短超时**（可新增检查，新增项也会运行）；覆盖集合与每项实际 `cmd`/`timeoutMs` 写入状态与 `--status` 输出。缺少/损坏 `.trail/config.json`、空 `checks`、失败检查、漏跑任一集合或检查命令改动工作区都停在隔离区（`regression`），不改主分支。
+- **修复与继续**：冲突或回归时，进入隔离 worktree 解决冲突、修复回归并提交；不要在隔离区删除或放宽既有测试/检查。改完运行 `trail merge <slug> --continue`：要求隔离 worktree 干净、没有 `MERGE_HEAD`、候选包含主分支起点与来源分支提交、基线检查配置未被删除或放宽、既有测试文件未被修改或删除；只重验候选这一轮（不重复已通过的合并前基线）。进入检查前先把 `state.candidateSha` 同步为当前候选并清掉上一阶段的 `error` 与冲突残留，检查期间 `--status` 显示的候选与原因对应当前候选。需要修改测试、检查配置或批准范围时停下取得用户确认并重新批准。正常路径下 `--continue` 会在“合并后回归失败”状态后重验，而不是拿旧结果放行。
 - **用户确认修改既有测试/检查入口**：默认为拒绝，`--allow-test-changes` 不能单独使用，也不是 Agent 可自行决定的修复开关。只有用户明确确认要改既有测试或测试入口（如 `package.json`、Makefile、lockfile、运行器配置）并给出原话后，才同时传 `--allow-test-changes --user-confirmed "<用户确认原话>"`（可用于初次 `trail merge <slug>` 或 `--continue`）。确认会写入状态的 `testChangeApprovals` 并打印文件、基线/来源/候选哈希与原话；只对当时列出的路径与哈希生效，之后新增的改动需重新确认。即使确认，`.trail/config.json` 的冻结基线检查仍不得删除、改弱或缩短超时。`trail merge <slug> --status [--json]` 的 `testState` 会给出基线/来源/候选测试文件哈希、当前差异和确认留痕。
 - **最后一步**：全部通过，且隔离 worktree 干净、候选包含主分支起点与来源分支提交、主分支与来源分支 HEAD 仍等于开始时记录的提交、主工作树仍干净且在原分支，Trail 才用 `git merge --ff-only` 快进主分支并确认主分支包含来源提交。成功后删除隔离 worktree、保留完成记录；来源 worktree 与已合并分支留给 `trail cleanup <slug>`（`--dry-run` 先看）。不使用 `git reset --hard`、强制推送或历史改写；不自动运行 `cleanup`，清理失败会报告。
 - **放弃**：`trail merge <slug> --abort` 只丢弃本次隔离 worktree 与状态、清理过期锁；主分支、来源分支、来源 worktree 与其它任务 worktree 都不动。已合并成功（`merged`）的尝试不能 `--abort` 撤销。
-- **状态与锁**：运行时状态（`state.json`）、原子独占锁（`lock.json`，`O_EXCL`）、检查日志与隔离 worktree 都在 Git 公共目录的 `trail-merge/`；不进入任何提交，也不依赖 `.trail/.gitignore`。另一个合并进程持有锁时拒绝；进程异常退出留下的过期锁（PID 已退出）也不会被自动抢占，需要先 `--abort` 显式清理；损坏的锁不自动覆盖。重复发起、已有未完成尝试、已合并的 slug 再次合并或继续都会被拒绝。`trail merge <slug> --status [--json]` 只读查看状态、阶段、候选、冲突文件、失败检查与下一步。
+- **状态与锁**：运行时状态（`state.json`）、原子独占锁（`lock.json`，`O_EXCL`）、检查日志与隔离 worktree 都在 Git 公共目录的 `trail-merge/`；不进入任何提交，也不依赖 `.trail/.gitignore`。另一个合并进程持有锁时拒绝；进程异常退出留下的过期锁（PID 已退出）也不会被自动抢占，需要先 `--abort` 显式清理；损坏的锁不自动覆盖。重复发起、已有未完成尝试、已合并的 slug 再次合并或继续都会被拒绝。`trail merge <slug> --status [--json]` 只读查看状态、阶段、候选、候选检查覆盖（覆盖的集合与每项命令/超时）、冲突文件、失败检查与下一步；最近一条记录已完成（`merged`）且属于别的 slug 时，查询未完成 slug 不报错：文本说明该 slug 没有进行中尝试并给出最近已完成记录，`--json` 返回 `active:false`、`state:null` 与 `latest`，仍只读、不清理、不 abort。
 - **不自动做的事**：不解决冲突、不提交修复、不删除或跳过检查、不把未提交的隔离区修改带入主分支、不修改主分支或来源分支以外的任务 worktree、不推送。测试只证明被检查命令覆盖的行为，不代表对所有未覆盖功能没有影响。
 
 ### 命令速查
@@ -212,9 +216,9 @@ node .trail/trail.mjs close <id> --type feat
 | `claim [id] [--takeover]` | 把当前工作区的活跃任务认领给当前会话（写 `.trail/.runtime/owners/<id>.json`，不提交、不改任务记录）；不传 id 时要求当前工作区恰好一个活跃任务；未识别会话失败并提示设置 `TRAIL_SESSION_ID`；被其他会话持有或归属未知时需 `--takeover` |
 | `approve [id] --note "…"` | 记录用户批准与当前范围摘要 `approved_scope`，进入实现阶段；`--note` 必填且非空；范围变化后由用户重新确认再重批 |
 | `checkpoint [id] --next "…"` | 更新当前阶段、下一步、阻塞与 `NOW.md` |
-| `verify` | 运行配置的检查，把 Run 编号、退出码、日志哈希、尾部摘要、代码指纹与范围摘要写入 `evidence.md`；`--all` 跑完、`--red` 记预期失败 |
-| `review [--prepare]` | 已有 `review.md` 时只读查看评审要求、结论与绑定状态；`--prepare` 在批准/证据/检查有效时重出包并写审阅目标；首次需要评审且尚无 `review.md` 时自动出包，只写评审包与骨架，不代写 reviewer 回执 |
-| `close [id] --type …` | 过绑定硬门、归档、写 journal，并原子提交（不提交 `.trail/.runtime/` 与 `.trail/NOW.md`）；`--quick` 用于小改，当前工作区有活跃任务时拒绝（其他 worktree 的任务不影响）；`--force --reason` 留痕越过；在 linked worktree 收尾后提示合并后运行 `cleanup` |
+| `verify` | 运行配置的检查，把 Run 编号、退出码、日志哈希、尾部摘要、代码指纹与范围摘要写入 `evidence.md`，每项检查同时记录实际 `cmd` 与生效 `timeoutMs`（含 `--timeout` 覆盖）；`--all` 跑完、`--red` 记预期失败；超时终止整个子进程树（Windows `taskkill /T`，类 Unix 进程组）并仍按超时记失败 |
+| `review [--prepare]` | 默认只读：查看评审要求、结论与绑定状态，不写 `review-pack.md` / `review.md`，也不因任务归属拒绝；`--prepare` 是唯一写入口，在批准/证据/检查有效且任务归属允许时重出包并写审阅目标与骨架，不代写 reviewer 回执 |
+| `close [id] --type …` | 过绑定硬门、归档、写 journal，并原子提交（不提交 `.trail/.runtime/` 与 `.trail/NOW.md`）；先归档重命名再写 archived/done 状态，重命名失败时状态不变、可重试；`--quick` 用于小改，当前工作区有活跃任务时拒绝（其他 worktree 的任务不影响）；`--force --reason` 留痕越过；在 linked worktree 收尾后提示合并后运行 `cleanup` |
 | `next` | 只读判定当前活跃任务：下一步动作、原因、是否需要人、收尾提交是否需用户同意；一个工作区最多一个活跃任务、多工作区各有任务是正常并行；本会话任务在别的 worktree 时返回 `blocked` 切换指针，本工作区任务由其他会话持有或归属未知时返回 `blocked` 并给出 `claim --takeover` / `--worktree` 的具体提示；无本会话任务时 `idle` 并说明其他活跃任务；不改任何文件 |
 | `resume [--hook]` | 只读生成当前/上次任务的续接卡，按会话归属选当前任务，包含 `trail next` 的机器建议与 `state.next` 人读备注；本会话任务在别的 worktree 时给切换指针，其他活跃任务只列目录与归属、不当作当前任务；`--hook` 为 ≤2000 字紧凑版，无活跃任务时只给短空闲摘要 |
 | `recall <词…>` | 在 `.trail/` 与知识文档中做本地按行检索，输出 `路径:行号: 摘录` |
@@ -222,7 +226,7 @@ node .trail/trail.mjs close <id> --type feat
 | `doctor` | 自检 Git、受管文件、技能、命令、hooks、记录骨架、`NOW.md` 跟踪、Git 忽略与合并属性、归属文件与各工作区活跃任务（多工作区各有任务是正常状态） |
 | `panel [--json] [--repos <目录>…] [--all-repos] [--add-repo <目录>…] [--remove-repo <目录>…] [--list-repos] [--port <端口>] [--index <文件>]` | 只读任务面板：一屏查看活跃/归档任务、状态汇总与门禁明细；可启动仅绑定 `127.0.0.1` 的本机网页（`--port 0` 自动分配端口）；详见「任务面板」 |
 | `cleanup [--dry-run] [slug…]` | 只在主工作树运行：清理 `.trail/worktrees/<slug>` 下由 Trail 创建、已归档且无活跃任务、干净、分支 `trail/<slug>` 已合入主工作树当前分支、已注册且未 locked 的 worktree；删除前先把该 worktree 的本地归档与 journal 安全合并到主工作树（原有记录不覆盖、已有同一条目不重复追加、同名归档内容一致不重复写；冲突或写入失败时保留 worktree 与分支并说明原因）；不满足条件跳过并说明原因，`--dry-run` 只列出将迁移的记录、冲突与将清理项，不写不删，不提供强制删除 |
-| `merge <slug> [--continue \| --abort \| --status [--json]] [--allow-test-changes --user-confirmed "<用户确认原话>"]` | 只在主工作树运行：安全合并已收尾的 Trail worktree 任务（来源分支 `trail/<slug>`）。先查来源归档/干净/分支归属、主工作树干净/未处于合并中、主分支非空检查配置、来源未合入；在 Git 公共目录的隔离 worktree 对主分支当前提交跑冻结基线检查，再试合并并完整重跑冻结基线与合并后配置检查；既有测试文件、测试运行器配置与检查入口（`package.json`、lockfile、Makefile、CI workflow、`scripts/*test*` 等）按基线/来源内容哈希冻结，默认拒绝修改/删除/改名，普通源码变更与新增测试允许，用户明确确认原话后可用 `--allow-test-changes --user-confirmed` 留痕放行。冲突或回归时停在隔离区（不自动解决、不提交），在隔离区修复并提交后 `--continue` 重验；全部通过且主分支/来源分支未移动、主工作树与隔离区干净、候选完整，才 `git merge --ff-only`；`--abort` 丢弃隔离区与状态，成功后运行 `cleanup`；详见「安全合并与清理」 |
+| `merge <slug> [--continue \| --abort \| --status [--json]] [--allow-test-changes --user-confirmed "<用户确认原话>"]` | 只在主工作树运行：安全合并已收尾的 Trail worktree 任务（来源分支 `trail/<slug>`）。先查来源归档/干净/分支归属、主工作树干净/未处于合并中、主分支非空检查配置、来源未合入，并在跑基线前预检既有测试改动（未确认立即停）；在 Git 公共目录的隔离 worktree 对主分支当前提交跑冻结基线检查，再试合并并只在候选上执行一次去重后的检查清单（覆盖冻结基线与合并后配置）；既有测试文件、测试运行器配置与检查入口（`package.json`、lockfile、Makefile、CI workflow、`scripts/*test*` 等）按基线/来源内容哈希冻结，默认拒绝修改/删除/改名，普通源码变更与新增测试允许，用户明确确认原话后可用 `--allow-test-changes --user-confirmed` 留痕放行。冲突或回归时停在隔离区（不自动解决、不提交），在隔离区修复并提交后 `--continue` 重验（只重验候选）；全部通过且主分支/来源分支未移动、主工作树与隔离区干净、候选完整，才 `git merge --ff-only`；`--abort` 丢弃隔离区与状态，成功后运行 `cleanup`；详见「安全合并与清理」 |
 
 `recall` 的多个词是 AND，纯本地词法匹配，不建向量库，也不读取宿主会话历史。知识文档顶部可写 frontmatter：
 
@@ -310,6 +314,8 @@ node install.mjs --target <项目> --uninstall    # 移除受管文件、AGENTS 
 
 升级旧项目时，受管的 `.trail/.gitignore` 会加入 `NOW.md` 与 `.runtime/`，并安装受管的 `.trail/.gitattributes`（`journal/*.md merge=union`）。若 `.trail/NOW.md` 仍在 Git 索引中，安装器会执行 `git rm --cached -- .trail/NOW.md`（只移出索引、保留工作区文件、不改写历史）并在输出中说明；`--dry-run` 只报告计划。用户改过的受管文件（例如 `.trail/.gitignore`）仍按“不覆盖、报冲突”处理，`doctor` 会提示缺失的忽略规则或合并属性。`commitAll` 也会在提交前把 `.trail/.runtime/` 与 `.trail/NOW.md` 移出索引，即使旧项目的忽略文件没更新，它们也不会进入任何提交。
 
+安装器只在**首次安装**（目标没有安装清单）或检测到未提交的安装改动（受管文件、`AGENTS.md`、生成/合并的 hook 配置或新建用户文件）时，才在结尾提示 `0) 首次安装：先 git add -A && git commit -m "chore: install trail"`；非首次且安装改动已提交时重跑安装器或 `trail update` 不再打印这条提示。退出码不变。
+
 安装清单与 `doctor` 对受管文本使用同一「LF 规范哈希」（CRLF/CR 归一为 LF 后按 UTF-8 字节算 SHA-256）；旧清单里的原始 LF/CRLF 字节哈希仍被识别。仓库根的 `.gitattributes` 让新克隆（即使 `core.autocrlf=true`）保持 LF；已有 Trail 项目经 Git 往返变成 CRLF 后，`install --check`、`doctor` 仍判一致，正常重装是升级而不是冲突。证据日志等非文本哈希仍按原始字节，不被归一化。
 
 `voice.md` 只放短原则与自检，好例/反例单独放 `voice-examples.md`，避免主契约越写越长。两份都在缺失时生成，之后归你改：不像你就改，例子也按你的说话方式改。
@@ -325,7 +331,8 @@ node install.mjs --target <项目> --uninstall    # 移除受管文件、AGENTS 
 ## 开发
 
 ```bash
-npm test                         # Node 内置测试（无第三方依赖）
+npm test                         # Node 内置测试（无第三方依赖；按文件并行跑全部 tests/*.test.mjs）
+npm run test:one                 # 只跑一个按用例拆分的测试文件（spec 报告器，便于定位）
 node .trail/trail.mjs doctor     # 自检受管文件与运行环境
 node .trail/trail.mjs --help     # CLI 帮助
 node install.mjs --target .      # 在仓库根刷新自举 manifest
@@ -342,5 +349,5 @@ node install.mjs --target .      # 在仓库根刷新自举 manifest
 .zcode/                  ZCode 命令、三个子代理定义与 hooks 配置（仅选择 ZCode 时安装）
 bin/trail.mjs            全局 CLI 入口
 install.mjs              安装、升级、卸载与 Trellis 迁移
-tests/                   Node 内置测试运行器端到端测试
+tests/                   Node 内置测试运行器端到端测试（重文件按用例拆分；*.helpers.mjs 为只读测试助手，不参与 runner）
 ```

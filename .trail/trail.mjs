@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VERSION } from './lib/constants.mjs';
+import { localVersion } from './lib/version.mjs';
 import { TrailError } from './lib/util.mjs';
 import {
   helpText,
@@ -49,7 +49,7 @@ async function main() {
     return 0;
   }
   if (argv[0] === '--version' || argv[0] === '-v' || argv[0] === 'version') {
-    console.log(`trail ${VERSION}`);
+    console.log(`trail ${localVersion()}`);
     return 0;
   }
   const [cmd, ...rest] = argv;
