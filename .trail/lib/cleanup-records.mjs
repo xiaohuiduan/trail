@@ -463,12 +463,40 @@ export function planCleanupRecords(mainRoot, worktreeRoot) {
   return { archives, journals, conflicts, ok: conflicts.length === 0 };
 }
 
+/**
+ * 逐文件递归复制归档目录。不使用 fs.cpSync：Node 24.12 在 Windows 上对含 logs/
+ * 子目录的归档调用 fs.cpSync 会直接快速失败（0xC0000409），逐文件复制可正常完成。
+ * 源归档已在 scanWorktreeArchives 中按普通文件/目录校验；这里仍拒绝符号链接与非常规文件。
+ */
+function copyArchiveTree(src, dest) {
+  const st = fs.lstatSync(src);
+  if (st.isSymbolicLink()) throw new Error(`归档中包含符号链接：${src}`);
+  if (st.isDirectory()) {
+    fs.mkdirSync(dest, { recursive: true });
+    for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
+      const s = path.join(src, ent.name);
+      const d = path.join(dest, ent.name);
+      if (ent.isSymbolicLink()) throw new Error(`归档中包含符号链接：${s}`);
+      if (ent.isDirectory()) copyArchiveTree(s, d);
+      else if (ent.isFile()) fs.copyFileSync(s, d, fs.constants.COPYFILE_EXCL);
+      else throw new Error(`归档中包含非常规文件：${s}`);
+    }
+    return;
+  }
+  if (st.isFile()) {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+    return;
+  }
+  throw new Error(`归档中包含非常规文件：${src}`);
+}
+
 function copyArchiveToTemp(src, dest) {
   const parent = path.dirname(dest);
   ensureDir(parent);
   const tmp = path.join(parent, `.${path.basename(dest)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   try {
-    fs.cpSync(src, tmp, { recursive: true, errorOnExist: true, force: false });
+    copyArchiveTree(src, tmp);
     return tmp;
   } catch (err) {
     try {

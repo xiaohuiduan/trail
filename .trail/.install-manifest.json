@@ -16,7 +16,7 @@
     ".trail/.gitattributes": "4357f0888c75642dd0841e590ae916e601ae9017ef97a0aade4c065cb3775e5b",
     ".trail/.gitignore": "238753fb9a31d5486cf33d5e5f473c2a4e9b2fc70227472cb60755695543ada6",
     ".trail/hooks/trail-hook.mjs": "99ced6f2b8a0181059d4c167cbb211982cb0bda9594b2fd8983065a5c1c2eaf9",
-    ".trail/lib/cleanup-records.mjs": "c85a3372e20421fe8342f54d98e8f9bbcffc3fcd878e649aa3d35a63cf347b20",
+    ".trail/lib/cleanup-records.mjs": "f005832c0875aa21d8cbee9497fb1b12fc49e234b9b241ddd136d4d4552b61f2",
     ".trail/lib/cleanup.mjs": "0ea6301b479515ef9952c739fa2c9388fa4a5ab9f4bf4330b4218c68a589934d",
     ".trail/lib/commands.mjs": "ca83d855fcce5c026c32925bc8ddee79ff9ad59efaa925e64be86a05e6213be1",
     ".trail/lib/constants.mjs": "49522f7dbc6d2cf6a1e45654343ec83f984c677a48c53a7667545c8ad56deaae",
