@@ -18,6 +18,8 @@ import {
   scopeFingerprint,
   readJournalEntries,
   parseLogEntries,
+  parseJournalEntry,
+  isExplicitNoneLine,
   extractSection,
   progressSummary,
 } from './store.mjs';
@@ -119,6 +121,10 @@ function taskSection(root, task, config, { hook, active }) {
     lines.push(`- 完成：${task.finishedAt || '—'} · 归档 \`${rel(root, task.dir)}\``);
     const ev = readLatestEvidence(root, task.dir);
     lines.push(`- 归档时验证：${ev ? `${ev.result}（${ev.at || '—'}）` : '无记录'}`);
+    if (!hook) {
+      const next = archivedNextStep(root, task);
+      if (next) lines.push(`- 下一步（归档时记录，可能已过期）：${next}`);
+    }
   }
   lines.push(`- 提交：${commitLine(root, task.id)}`);
   const decisions = parseLogEntries(readIfExists(path.join(task.dir, 'decisions.md')), 'D');
@@ -136,6 +142,21 @@ function taskSection(root, task, config, { hook, active }) {
   if (pitfalls.length > maxP) lines.push(`  - …另 ${pitfalls.length - maxP} 条见 pitfalls.md`);
   lines.push(`- 入口：\`${rel(root, path.join(task.dir, active ? 'brief.md' : 'state.md'))}\`${active ? `（state.md 在 \`${rel(root, path.join(task.dir, 'state.md'))}\`）` : ''}`);
   return lines;
+}
+
+/**
+ * 归档任务收尾时写下的「下一步」：只读 journal-entry.md 的原字段，
+ * 值为空或明确写「无」时不显示；截断保留一行。旧归档没有该字段就跳过。
+ */
+function archivedNextStep(root, task) {
+  const text = readIfExists(path.join(task.dir, 'journal-entry.md'));
+  if (!text) return '';
+  const { fields } = parseJournalEntry(text);
+  const raw = String(fields['下一步'] || '').trim();
+  if (!raw) return '';
+  const plain = raw.replace(/^[-*]\s+/, '').trim();
+  if (isExplicitNoneLine(plain)) return '';
+  return clip(plain, 200);
 }
 
 /** 本会话拥有的任务在别的工作区：只渲染标题、id、阶段、owner、目录和入口，不算证据指纹。 */

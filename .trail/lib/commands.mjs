@@ -190,6 +190,7 @@ export function helpText() {
   review [--prepare] [--task id]
       默认只读：显示评审要求/结论/绑定状态，不写 review-pack.md 或 review.md，也不因任务归属拒绝（任何会话可查询）
       --prepare：唯一写入口；在批准/证据/检查有效时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）与 review.md 骨架（不代写 reviewer 回执），仍检查任务归属；条件不满足只报原因、不写目标；不覆盖已有 review.md
+      评审双轴：Spec（需求符合度）与 Standards（项目规范与质量）各自独立给结论与发现、互不改写，写明规范来源（AGENTS.md、.trail/INDEX.md 指向规范、README/docs、既有测试约定；无成文规范写「无成文规范，按现有代码约定检查」）；总体「结论」取两轴最严（两轴均 pass 才 pass；有 changes-required 则总体 changes-required；有未关闭 Blocker/Major 时不得为 pass/pass-with-notes，可注明由哪轴决定）；旧单列表 review.md 仍兼容
   close [id] [--type feat|fix|...] [--message "..."] [--no-commit] [--commit]
       收尾：校验绑定当前状态的硬门 → 写 journal → 归档 → 默认一个原子 commit（不提交 .trail/.runtime/ 与 .trail/NOW.md）；在 linked worktree 收尾后提示合并后运行 trail cleanup
   close --quick --title "..." --why "..." --what "..." --verify "命令 + 结果" [--pitfall "..."] [--type ...] [--message "..."] [--no-commit]
@@ -200,6 +201,7 @@ export function helpText() {
       本会话任务在别的 worktree 时给切换指针（blocked）；本工作区任务由其他会话持有或归属未知时返回 blocked 并给出 claim --takeover 或 --worktree 的具体提示（目录/分支由 Trail 调用 Git 创建，不依赖宿主工具）；主根不代其他工作区判定或计算证据指纹
       不读聊天历史，不用 state.next 路由（它只是人读备注），不改任务记录或工作区
   resume            只读生成续接卡：复述上次目标/进展/决策/坑/证据与 trail next 的机器建议；--hook 为紧凑版（无活跃任务时只给短空闲摘要），不自动推进；按当前会话归属选当前任务，其他活跃任务只列目录与归属
+      归档任务完整续接卡在「上次完成」带出 journal-entry.md 的「下一步（归档时记录，可能已过期）」（值为「无」、空或旧归档缺字段时不显示；--hook 不展开，不把 check.md 未修项灌进卡）
   recall <词...>    在 .trail/ 与项目知识/文档中按关键词找原文（路径:行号）；顶部 frontmatter 的 status: superseded / superseded_by 会标出替代链（最多 5 跳）
   status            一屏看所有已发现工作区的活跃任务（本会话 / 其他会话标签 / 未认领 / 归属未知 + 目录）、可清理 worktree、最近归档/journal、当前仓库状态
   doctor            自检安装、技能、AGENTS 块、配置、hook、归属文件、NOW.md 跟踪与 Git 忽略/合并属性，以及各工作区活跃任务（多工作区各有任务是正常状态）
@@ -866,6 +868,7 @@ export function cmdReview(root, argv) {
     console.log('用法：trail review [--prepare] [--task id]');
     console.log('默认只读：显示评审要求、结论与绑定状态；不创建或改写 review-pack.md / review.md，也不因任务归属拒绝（任何会话可查询）。');
     console.log('--prepare：唯一写入口；仅在批准范围有效、最新证据通过且对应现有检查时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）与 review.md 骨架（不代写 reviewer 回执），且仍要求任务归属；条件不满足只报原因、不写目标；已有 review.md 不覆盖。');
+    console.log('评审双轴：Spec（需求符合度）与 Standards（项目规范与质量）各自独立给结论与发现、互不改写，写明规范来源（AGENTS.md、.trail/INDEX.md 指向规范、README/docs、既有测试约定；无成文规范写「无成文规范，按现有代码约定检查」）；总体「结论」取两轴最严（两轴均 pass 才 pass；有 changes-required 则总体 changes-required；有未关闭 Blocker/Major 时不得为 pass/pass-with-notes，可注明由哪轴决定）；旧单列表 review.md 仍兼容。');
     return 0;
   }
   return withGitReadCache(() => ctxReview(root, flags, positionals));
@@ -913,8 +916,8 @@ function ctxReview(root, flags, positionals) {
       '## Reviewer 指令',
       '',
       '你是主 agent 派发的独立只读 review 子代理：只写 review.md，不改实现、不 commit、不 push、不跑重型构建。无子代理能力时由主 agent 降级执行，必须在 review.md 的审查者与结论中注明「主 agent 降级审查（非独立）」。',
-      '先读 `.agents/skills/trail-check/references/reviewer.md`，再读本任务目录的 brief/check/evidence/decisions/pitfalls/progress（存在则读）、`git diff HEAD` 与未跟踪文件。',
-      `把报告写入 \`.trail/tasks/${task.id}/review.md\`：结论写 \`结论: pass | pass-with-notes | changes-required\`；未关闭阻塞写 \`[未关闭] Blocker:\` / \`[未关闭] Major:\`，不阻塞写 \`[未关闭] Minor:\` 并写归属；已修写 \`[已修复]\`。`,
+      '先读 `.agents/skills/trail-check/references/reviewer.md`，再读本任务目录的 brief/check/evidence/decisions/pitfalls/progress（存在则读）、`git diff HEAD`、未跟踪文件，以及 `AGENTS.md`、`.trail/INDEX.md` 指向的规范、README/docs 与相关既有测试。',
+      `把报告写入 \`.trail/tasks/${task.id}/review.md\`：按 Spec（需求符合度）与 Standards（项目规范与质量）两轴各自独立给结论（\`pass\`/\`pass-with-notes\`/\`changes-required\`）与发现，不互相改写，并写明规范来源；没有成文规范时写「无成文规范，按现有代码约定检查」，不得自造标准；一条发现只归一个轴（需求→Spec，规范或质量→Standards，跨轴写「见 Spec/Standards」不重复计罪）。总体 \`结论\` 只写一个，取两轴中最严重的一轴：\`pass\` 仅当两轴均 \`pass\`；存在 \`changes-required\` 则总体 \`changes-required\`；有未关闭 Blocker/Major 时总体不得为 \`pass\`/\`pass-with-notes\`；可注明由哪轴决定（如 Spec \`pass\` + Standards \`changes-required\` → 总体 \`changes-required\`）。未关闭阻塞写 \`[未关闭] Blocker:\` / \`[未关闭] Major:\`，不阻塞写 \`[未关闭] Minor:\` 并写归属；已修写 \`[已修复]\`。`,
       '并在 review.md 写入一条与上方目标完全相同的评审回执（HTML 注释里的单个 JSON 对象，scopeFingerprint、codeFingerprint、evidenceRun 三个字段原样采用上方值，不要改写）。范围、代码或证据 Run 变化后旧回执作废：主 agent 重新运行 trail review --prepare，reviewer 做 scoped 复审并替换旧回执。',
       '逐条对照 AC，不只信 check.md 的 pass；每条发现给 file:line 或命令证据；没验证的标「未验证」。',
       '',
@@ -1262,6 +1265,7 @@ export function cmdResume(root, argv) {
   if (flags.help) {
     console.log('用法：trail resume [--hook]');
     console.log('只读打印续接卡：当前/上次任务、为什么、trail next 的机器建议、state.next 人读备注、关键决策、已知坑、证据是否过期、最近 journal、仓库状态。不路由、不自动推进。');
+    console.log('归档任务完整续接卡在「上次完成」带出 journal-entry.md 的「下一步（归档时记录，可能已过期）」；值为「无」、空或旧归档缺字段时不显示；--hook 不展开，不把 check.md 未修项灌进卡。');
     return 0;
   }
   console.log(buildResume(root, { hook: Boolean(flags.hook) }));

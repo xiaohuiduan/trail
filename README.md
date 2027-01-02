@@ -6,7 +6,7 @@ Trail 是一套仓库内、可续接的个人 AI 编码工作流：**一页 brie
 
 - **过程有记录，但不靠模型自觉。** 决策/坑当场写进 `decisions.md` / `pitfalls.md`；验证由 `trail verify` 生成带 Run 编号、退出码、日志 SHA-256、尾部摘要、代码指纹与范围摘要的回执；`trail close` 用硬门校验批准、检查与评审是否仍对应当前这次任务，而不只是「文件里有记录」。
 - **小事不烦你，大事不糊弄。** Quick 只写 journal；Standard 用 brief + 证据 + 检查报告；Deep 另加 design/plan、独立评审与回滚计划。
-- **新会话接得上。** `trail resume` 只读生成续接卡：上次目标、机器建议、关键决策、已知坑、证据是否过期、上次提交；续接时由 `trail-continue` 按当轮面包屑或只读 `trail next` 的判定派发/执行下一步（有子代理时主 agent 只读 think/continue/finish）。有项目级输出 hook 的宿主可在 SessionStart / 每次启动自动注入续接卡与面包屑；没有输出 hook 或未启用时，用根 `AGENTS.md` 路由和技能/命令（如 `/trail-resume`、`/trail-continue`）复述与续接。
+- **新会话接得上。** `trail resume` 只读生成续接卡：上次目标、机器建议、关键决策、已知坑、证据是否过期、上次提交；归档任务还带出 `journal-entry.md` 的「下一步」（标注归档时记录，可能已过期）；续接时由 `trail-continue` 按当轮面包屑或只读 `trail next` 的判定派发/执行下一步（有子代理时主 agent 只读 think/continue/finish）。有项目级输出 hook 的宿主可在 SessionStart / 每次启动自动注入续接卡与面包屑；没有输出 hook 或未启用时，用根 `AGENTS.md` 路由和技能/命令（如 `/trail-resume`、`/trail-continue`）复述与续接。
 - **多会话并行。** 并发单位是一个 Git 工作区：一个工作区最多一个活跃任务，多个 worktree 可并行；已识别会话的归属匿名登记、不写进提交，收尾后按普通 Git 合并，再用 `trail cleanup` 安全清理已合并且无残留的 Trail worktree。
 - **轻量、可搬、可退出。** 零运行时依赖的 Node CLI + Markdown + Git；10 个共享技能；旧 `.trellis/` 记录可共存，也可在 `trail init` 时备份后停用（不删除、可恢复）。
 
@@ -130,6 +130,8 @@ trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调�
 
 `trail-resume` 与 `/trail-resume` 只读复述续接卡，不再以「继续」为触发词，不负责路由或自动推进。没有活跃任务时，`trail-continue` 不接管普通请求，也不新建任务。
 
+归档任务的续接：`journal-entry.md` 的「下一步」写收尾后仍要做的遗留与交接（不写「等用户同意后 close」这类收尾前步骤）。完整 `trail resume` 的「上次完成」会显示该字段并标注「归档时记录，可能已过期」；值为「无」、空或旧归档缺字段时不显示；`resume --hook` 不展开该行；`check.md` 的「残余风险 / 未修项 / 后续」不灌进续接卡。
+
 ### 多会话与多工作区并行
 
 并发单位是“一个工作区（一个 Git worktree）”，不是整个仓库：一个工作区最多一个活跃任务，不同工作区可以同时推进各自的任务。
@@ -149,6 +151,7 @@ trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调�
 - **旧任务与降级。** 缺 `approved_scope` 的旧活动任务按「尚未确认当前范围」处理：请用户确认后重新 `trail approve --note "<原话>"`，旧证据/检查要重新 `trail verify` 并写 `trail-check` 回执，旧评审要 `--prepare` 后 scoped 复审。缺少、坏 JSON、多条或指向非最新 Run 的机器行都按「未确认」处理，不猜测、不回退到更早的通过记录。已归档旧任务不被重新拦截。
 - **能证明什么。** 绑定只说明报告、检查与批准对应当前任务状态，不证明是谁批准或评审：模型仍可伪造报告，紧急时仍可用 `trail close --force --reason "<原因>"` 留痕越过（缺口写进 state 与 journal），它不是身份认证。
 - **评审独立性的边界。** 评审由主会话派出的干净上下文子代理（新会话、未改实现）填写 `review.md` 的审查者与结论；主会话不代写 reviewer 报告。没有子代理或主会话自己评审时，必须在 `review.md` 的审查者与结论中注明「主 agent 降级审查（非独立）」，不得伪称独立。`trail review` / `next` / `close` 只校验格式、结论、未关闭项与状态绑定，不验证作者身份，也不把状态绑定当作身份认证或已证明独立。
+- **评审双轴。** 评审报告把发现分 Spec（需求符合度）与 Standards（项目规范与质量）两轴，两轴各自独立给结论（`pass` / `pass-with-notes` / `changes-required`）与发现，不互相改写，并写明规范来源（`AGENTS.md`、`.trail/INDEX.md` 指向的规范、README 与 docs、改动区域既有测试约定）；没有成文规范时写「无成文规范，按现有代码约定检查」，不得自造标准。总体 `结论` 取两轴中最严重的一轴：`pass` 仅当两轴均 `pass`；存在 `changes-required` 则总体 `changes-required`；有未关闭 Blocker/Major 时总体不得为 `pass`/`pass-with-notes`；可注明由哪轴决定（例如 Spec `pass` + Standards `changes-required` → 总体 `changes-required`）。一条发现只归一个轴：需求没做到归 Spec，规范或质量问题归 Standards；跨轴在另一轴写「见 Spec/Standards」不重复计罪。仍只派一个 reviewer，总体 `结论` 保持单一值，`trail-review` 回执与门禁解析不变；旧 `review.md` 只有单列表发现也能通过匹配的评审门。
 
 ### 三档
 
@@ -157,6 +160,8 @@ trail update --allow-downgrade  # 项目 kitVersion 高于调用方时仍按调�
 | **Quick** | 小修、文案、单点明确改动、易回退 | 改完验证，一条 journal + 单个 commit；不需要 brief 与批准 |
 | **Standard**（默认） | 普通 feature / bugfix、跨几个文件、风险可控 | brief（含可验证的 AC）→ 用户批准 → 实现 → `trail verify` 证据 → 逐条 `check.md` → journal → 归档 + 单个 commit |
 | **Deep** | 不可逆、跨系统/权限/数据、推翻既有架构 | Standard 全部 + `design.md` + `plan.md` + 独立评审；`fix` 还要先留下 RED 证据 |
+
+brief 要定下「验证接缝」：在哪一层观察结果（接口响应、CLI 输出、页面、日志等）和为什么选它，随 brief 一起批准；Deep 的 `design.md` 在「验证与回滚」写清接缝；`plan.md` 的每个里程碑可独立验证、可独立回滚，提交由收尾统一完成，不按里程碑单独提交。旧任务缺「验证接缝」不拦截。
 
 `trail close` 会检查：批准记录是否绑定当前范围、`check.md` 的 AC 覆盖/非空证据/`trail-check` 回执是否指向最新通过证据、最新验证的代码指纹与范围摘要是否匹配当前值、decisions/pitfalls/journal 是否齐全、需要时的 `review.md` 结论与 `trail-review` 回执是否绑定当前审阅目标；不满足就拒绝。decisions/pitfalls 没有内容时可以写一行明确的「无」「没有决策。」「无（本次没有需要记录的决策）」等，仅以「无」开头但不是明确否定的句子（如「无法验证这些决策」）仍被拒；journal-entry 的字段名允许用 `**加粗**`。紧急情况可用 `--force --reason "原因"` 留痕越过。
 
@@ -183,7 +188,7 @@ node .trail/trail.mjs verify
 node .trail/trail.mjs close <id> --type feat
 ```
 
-需要评审时，在验证与检查都通过且已绑定最新 Run 后运行 `trail review --prepare`（普通 `trail review` 只读，不会出包），由 reviewer 在 `review.md` 写结论和同目标 `trail-review` 回执；之后再 `trail close`。
+需要评审时，在验证与检查都通过且已绑定最新 Run 后运行 `trail review --prepare`（普通 `trail review` 只读，不会出包），由 reviewer 在 `review.md` 按 Spec / Standards 两轴写结论、发现与规范来源，并写总体 `结论` 和同目标 `trail-review` 回执；之后再 `trail close`。
 
 `close` 默认把代码、归档、journal 与晋升文档打进一个原子 commit，提交消息带任务 id。若 commit 失败，记录已归档，修正 Git 后可执行提示里的手动提交命令；不要重复 `close`。归档重命名失败（例如目标被占用）时，任务目录留在 `.trail/tasks/`、`state.md` 不写成 archived/done、不写 journal 也不提交，修复占用后可直接重试 `trail close`。
 
@@ -220,7 +225,7 @@ node .trail/trail.mjs close <id> --type feat
 | `review [--prepare]` | 默认只读：查看评审要求、结论与绑定状态，不写 `review-pack.md` / `review.md`，也不因任务归属拒绝；`--prepare` 是唯一写入口，在批准/证据/检查有效且任务归属允许时重出包并写审阅目标与骨架，不代写 reviewer 回执 |
 | `close [id] --type …` | 过绑定硬门、归档、写 journal，并原子提交（不提交 `.trail/.runtime/` 与 `.trail/NOW.md`）；先归档重命名再写 archived/done 状态，重命名失败时状态不变、可重试；`--quick` 用于小改，当前工作区有活跃任务时拒绝（其他 worktree 的任务不影响）；`--force --reason` 留痕越过；在 linked worktree 收尾后提示合并后运行 `cleanup` |
 | `next` | 只读判定当前活跃任务：下一步动作、原因、是否需要人、收尾提交是否需用户同意；一个工作区最多一个活跃任务、多工作区各有任务是正常并行；本会话任务在别的 worktree 时返回 `blocked` 切换指针，本工作区任务由其他会话持有或归属未知时返回 `blocked` 并给出 `claim --takeover` / `--worktree` 的具体提示；无本会话任务时 `idle` 并说明其他活跃任务；不改任何文件 |
-| `resume [--hook]` | 只读生成当前/上次任务的续接卡，按会话归属选当前任务，包含 `trail next` 的机器建议与 `state.next` 人读备注；本会话任务在别的 worktree 时给切换指针，其他活跃任务只列目录与归属、不当作当前任务；`--hook` 为 ≤2000 字紧凑版，无活跃任务时只给短空闲摘要 |
+| `resume [--hook]` | 只读生成当前/上次任务的续接卡，按会话归属选当前任务，包含 `trail next` 的机器建议与 `state.next` 人读备注；归档任务另带出 `journal-entry.md` 的「下一步」并标注「归档时记录，可能已过期」（值为「无」、空或缺字段时不显示，`--hook` 不展开）；本会话任务在别的 worktree 时给切换指针，其他活跃任务只列目录与归属、不当作当前任务；`--hook` 为 ≤2000 字紧凑版，无活跃任务时只给短空闲摘要 |
 | `recall <词…>` | 在 `.trail/` 与知识文档中做本地按行检索，输出 `路径:行号: 摘录` |
 | `status` | 一屏看所有已发现工作区的活跃任务（`本会话` / `其他会话 host:短哈希` / `未认领` / `归属未知` 与目录）、可清理 worktree、最近归档/ journal、未提交改动与检查配置 |
 | `doctor` | 自检 Git、受管文件、技能、命令、hooks、记录骨架、`NOW.md` 跟踪、Git 忽略与合并属性、归属文件与各工作区活跃任务（多工作区各有任务是正常状态） |
