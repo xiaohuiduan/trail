@@ -31,7 +31,7 @@ test('merge 修复期间主分支移动/来源分支移动/主工作树变脏：
   try {
     const vt = `node -e "const fs=require('fs');const s=fs.readFileSync('src/app.js','utf8');if(/REGRESSION/.test(s))process.exit(3)"`;
     writeScripts(repo, { 'check-base': vt });
-    setChecks(repo, [{ name: 'base', cmd: 'npm run check-base' }]);
+    setChecks(repo, [{ name: 'base', cmd: vt }]);
     commitAll(repo, 'chore: regression-sensitive baseline');
     const onto = git(repo, ['rev-parse', 'main']).stdout.trim();
     const source = newSourceTask(repo, 'regbase', {

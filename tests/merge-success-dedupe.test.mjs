@@ -30,7 +30,7 @@ test('merge 无冲突成功：基线→试合并→候选检查去重执行一�
   const repo = makeBase();
   try {
     writeScripts(repo, { 'check-base': 'node -e "console.log(\'base ok\')"', 'check-extra': 'node -e "console.log(\'extra ok\')"' });
-    setChecks(repo, [{ name: 'base', cmd: 'npm run check-base' }]);
+    setChecks(repo, [{ name: 'base', cmd: 'node -e "console.log(\'base ok\')"' }]);
     commitAll(repo, 'chore: configure baseline checks');
     const onto = git(repo, ['rev-parse', 'HEAD']).stdout.trim();
     const source = newSourceTask(repo, 'good', {
@@ -89,12 +89,12 @@ test('merge 无冲突成功：基线→试合并→候选检查去重执行一�
     assert.deepEqual(status.state.candidateCovers.merged, ['base']);
     assert.equal(status.state.candidateCovers.stage, 'post-merge');
     assert.equal(status.state.candidateCovers.runPassed, true);
-    assert.deepEqual(status.state.candidateCovers.executed, [{ name: 'base', cmd: 'npm run check-base', timeoutMs: 600000, covers: ['baseline', 'merged'] }]);
+    assert.deepEqual(status.state.candidateCovers.executed, [{ name: 'base', cmd: 'node -e "console.log(\'base ok\')"', timeoutMs: 600000, covers: ['baseline', 'merged'] }]);
     const postRun = status.state.runs.find((run) => run.stage === 'post-merge');
     assert.ok(postRun, '应有 post-merge 运行');
     assert.deepEqual(postRun.covers, ['baseline', 'merged']);
     assert.equal(postRun.checks.length, 1);
-    assert.deepEqual(postRun.checks[0], { name: 'base', cmd: 'npm run check-base', timeoutMs: 600000, covers: ['baseline', 'merged'] });
+    assert.deepEqual(postRun.checks[0], { name: 'base', cmd: 'node -e "console.log(\'base ok\')"', timeoutMs: 600000, covers: ['baseline', 'merged'] });
     assert.deepEqual(postRun.results[0].covers, ['baseline', 'merged']);
     // 文本 --status 明确覆盖信息。
     const statusText = runTrail(repo, ['merge', 'good', '--status']).stdout;

@@ -47,7 +47,15 @@ import {
   listFiles,
   clip,
 } from './.trail/lib/util.mjs';
-import { isGitRepo, git, mainWorktreeRoot } from './.trail/lib/git.mjs';
+import {
+  isGitRepo,
+  git,
+  mainWorktreeRoot,
+  repoInfo,
+  beginGitReadCache,
+  endGitReadCache,
+  invalidateGitReadCache,
+} from './.trail/lib/git.mjs';
 import { writeNow } from './.trail/lib/store.mjs';
 import { detectTrellis, formatDetection, migrateTrellis, importTrellisDocs, parseImportAnswer } from './.trail/lib/trellis-migrate.mjs';
 import { registerPanelRepo, defaultIndexPath } from './.trail/lib/panel.mjs';
@@ -259,9 +267,10 @@ function defaultConfig(target) {
 function resolveTarget(dir, { allowSubdir = false } = {}) {
   const target = path.resolve(dir);
   if (!exists(target) || !fs.statSync(target).isDirectory()) fail(`目标不存在或不是目录：${target}`);
-  if (!isGitRepo(target)) fail(`目标不是 git 仓库：${target}\nTrail 需要 Git；请先 git init 或换到已有仓库。`);
-  const top = git(target, ['rev-parse', '--show-toplevel'], { allowFailure: true });
-  const topPath = top.status === 0 ? path.resolve(String(top.stdout).trim()) : null;
+  // 一次探测同时拿到「是否在 Git 工作树内」与仓库根，替代原先 isGitRepo + show-toplevel 两次查询。
+  const info = repoInfo(target);
+  if (!info.inside) fail(`目标不是 git 仓库：${target}\nTrail 需要 Git；请先 git init 或换到已有仓库。`);
+  const topPath = info.top;
   if (topPath && topPath.toLowerCase() === target.toLowerCase()) {
     // 只有 init 需要登记用的 mainRoot；其它命令不额外查询 Git。
     const main = allowSubdir ? mainWorktreeRoot(target) : null;
@@ -1874,6 +1883,7 @@ function doInstall(target, flags) {
         nowTrackedNote = '已在 Git 索引中：正式安装会执行 git rm --cached -- .trail/NOW.md（文件保留）';
       } else {
         const rm = git(target, ['rm', '--cached', '-q', '--', '.trail/NOW.md'], { allowFailure: true });
+        invalidateGitReadCache();
         if (rm.status === 0) nowTrackedNote = '已从 Git 索引移除（文件保留；NOW.md 改为本地派生、不再跟踪）';
         else nowTrackedNote = `仍被 Git 跟踪但移出索引失败：${String(rm.stderr || rm.stdout).trim().split(/\r?\n/)[0] || '未知原因'}；请手动 git rm --cached -- .trail/NOW.md`;
       }
@@ -2092,6 +2102,13 @@ function hasUncommittedInstallChanges(target, managedFiles, createdUserFiles = [
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
 const selfPath = path.resolve(fileURLToPath(import.meta.url));
 if (invokedPath && invokedPath.toLowerCase() === selfPath.toLowerCase()) {
+  // 单次安装命令内共享只读 Git 探测（repoInfo / mainWorktreeRoot / listWorktrees）；
+  // 安装过程只写文件与（可选）git rm --cached，不改变工作树/仓库根；写索引后显式失效。
+  // 仅在作为主程序运行时开启；被测试 import 时不建立跨调用缓存。
+  const ownedReadCache = beginGitReadCache();
+  const done = () => {
+    if (ownedReadCache) endGitReadCache();
+  };
   main()
     .then((code) => {
       process.exitCode = code;
@@ -2104,5 +2121,6 @@ if (invokedPath && invokedPath.toLowerCase() === selfPath.toLowerCase()) {
         console.error(`✗ 安装器意外错误：${err && err.stack ? err.stack : err}`);
         process.exitCode = 1;
       }
-    });
+    })
+    .finally(done);
 }

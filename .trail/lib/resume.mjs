@@ -28,7 +28,7 @@ import {
   ownerAllowsWrite,
   ownerBelongsTo,
 } from './session.mjs';
-import { computeFingerprints, findCommitForTask, getBranch, changedFiles } from './git.mjs';
+import { computeFingerprints, findCommitForTask, getBranch, changedFiles, withGitReadCache } from './git.mjs';
 import { evaluateNext } from './next.mjs';
 
 function readIfExists(file) {
@@ -279,6 +279,10 @@ function buildHookIdleCard(root, lastArchived, advice, maxChars, session) {
  * @param {{hook?: boolean, maxChars?: number}} opts
  */
 export function buildResume(root, { hook = false, maxChars = hook ? 2000 : 2400 } = {}) {
+  return withGitReadCache(() => buildResumeInner(root, { hook, maxChars }));
+}
+
+function buildResumeInner(root, { hook, maxChars }) {
   const config = readConfig(root);
   const session = resolveSession();
   const locs = listActiveTaskLocations(root);
@@ -403,15 +407,20 @@ export function buildResume(root, { hook = false, maxChars = hook ? 2000 : 2400 
 
 /** 无活跃任务且无任何记录时，hook 不注入（返回空字符串）。 */
 export function hasAnyTrailHistory(root) {
-  return (
-    listActiveTaskLocations(root).all.length > 0 ||
-    latestArchivedTask(root) !== null ||
-    readJournalEntries(root, 1).length > 0
+  return withGitReadCache(
+    () =>
+      listActiveTaskLocations(root).all.length > 0 ||
+      latestArchivedTask(root) !== null ||
+      readJournalEntries(root, 1).length > 0,
   );
 }
 
 /** UserPromptSubmit 的短面包屑：有活跃任务时输出，带动作、截断原因、提示与人读备注。 */
 export function buildBreadcrumb(root) {
+  return withGitReadCache(() => buildBreadcrumbInner(root));
+}
+
+function buildBreadcrumbInner(root) {
   const config = readConfig(root);
   const session = resolveSession();
   const locs = listActiveTaskLocations(root);

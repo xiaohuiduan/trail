@@ -85,6 +85,8 @@ import {
   getHead,
   git,
   mainWorktreeRoot,
+  withGitReadCache,
+  invalidateGitReadCache,
 } from './git.mjs';
 import { cleanupTrailWorktrees, scanCleanup } from './cleanup.mjs';
 import { buildResume, buildBreadcrumb, evidenceStatus } from './resume.mjs';
@@ -315,6 +317,10 @@ export function cmdNew(root, argv) {
     console.log('工作区有未提交改动时默认拒绝；--allow-dirty 记录 dirty_at_start。');
     return 0;
   }
+  return withGitReadCache(() => runNew(root, flags, positionals));
+}
+
+function runNew(root, flags, positionals) {
   const slug = positionals[0];
   if (!slug) fail('缺少 slug：trail new <slug> --title "..."（slug 用小写英文/数字/连字符，如 add-tag-filter）');
   if (flags.worktree && flags['allow-dirty']) fail('--worktree 与 --allow-dirty 不能同时使用。');
@@ -388,6 +394,8 @@ export function cmdNew(root, argv) {
     worktreeBranch = `trail/${slug}`;
     const r = git(root, ['worktree', 'add', '-b', worktreeBranch, wtDir, 'HEAD'], { allowFailure: true });
     if (r.status !== 0) fail(`git worktree add 失败（分支 ${worktreeBranch} 可能已存在）：${String(r.stderr || r.stdout).trim().split(/\r?\n/)[0]}`);
+    // 新 worktree/分支已写入 Git：后续查询（状态、NOW、head）必须重新读取。
+    invalidateGitReadCache();
     worktreeDir = wtDir;
     taskRoot = wtDir;
     if (!exists(path.join(taskRoot, '.trail', 'templates'))) {
@@ -413,6 +421,8 @@ export function cmdNew(root, argv) {
     const owner = makeOwner(session);
     if (!createOwnerExclusive(taskRoot, task.id, owner)) writeOwner(taskRoot, task.id, owner);
   }
+  // 任务文件与 owner 文件不是 Git 状态：只读 Git 缓存仍有效（worktree 创建处已失效）；
+  // writeNow 会重新扫描任务目录，不受 Git 缓存影响。
   writeNow(taskRoot);
   console.log(ok(`已创建任务 ${task.id}（${task.tier}）`));
   if (session) console.log(`  会话归属：${sessionLabel(session)}（.trail/.runtime/owners/${task.id}.json，不提交）`);
@@ -445,6 +455,10 @@ export function cmdClaim(root, argv) {
     console.log('已被其他会话持有或归属文件损坏时默认拒绝；带 --takeover 覆盖归属（用于换会话继续旧任务）。');
     return 0;
   }
+  return withGitReadCache(() => ctxClaim(root, flags, positionals));
+}
+
+function ctxClaim(root, flags, positionals) {
   ensureGitRepo(root);
   const task = resolveActiveTask(root, flags.task || positionals[0]);
   const session = resolveSession();
@@ -552,6 +566,10 @@ export function cmdApprove(root, argv) {
     console.log('写入批准时间与当前范围摘要（approved_scope）；批准后范围改了，要请用户重新确认再带新 --note 重新批准；原样重复批准被拒。');
     return 0;
   }
+  return withGitReadCache(() => ctxApprove(root, flags, positionals));
+}
+
+function ctxApprove(root, flags, positionals) {
   const note = typeof flags.note === 'string' ? flags.note.trim() : '';
   if (!note) {
     fail('approve 缺少 --note "<用户明确批准的原话>"（不能为空或只有空白）：请照录用户明确批准本次简报的话；它只是协作记录，不证明身份。');
@@ -601,6 +619,10 @@ export function cmdCheckpoint(root, argv) {
     console.log('用法：trail checkpoint [id] [--next "..."] [--stage think|build|check|finish] [--blockers "..."|--blockers ""]');
     return 0;
   }
+  return withGitReadCache(() => ctxCheckpoint(root, flags, positionals));
+}
+
+function ctxCheckpoint(root, flags, positionals) {
   const task = resolveActiveTask(root, flags.task || positionals[0]);
   ensureTaskWritable(root, task);
   if (flags.stage && !['think', 'build', 'check', 'finish'].includes(flags.stage)) fail('--stage 只能是 think / build / check / finish');
@@ -734,7 +756,8 @@ export async function cmdVerify(root, argv) {
     }
     if (flags.timeout) checks = checks.map((c) => ({ ...c, timeoutMs: Number(flags.timeout) || c.timeoutMs }));
   }
-  const before = computeFingerprints(root, config);
+  // 验证前快照单独成域；检查命令运行期间工作区可能变化，验证后必须重新计算指纹。
+  const before = withGitReadCache(() => computeFingerprints(root, config));
   const stamp = localDateTimeCompact();
   console.log(info(`验证任务 ${task.id}：${checks.length} 项检查`));
   const results = [];
@@ -762,7 +785,7 @@ export async function cmdVerify(root, argv) {
       break;
     }
   }
-  const after = computeFingerprints(root, config);
+  const after = withGitReadCache(() => computeFingerprints(root, config));
   const allPass = results.length === checks.length && results.every((r) => r.passed);
   const expectRed = Boolean(flags.red);
   const evidenceResult = expectRed ? (allPass ? 'unexpected-pass' : 'red') : allPass ? 'pass' : 'fail';
@@ -845,6 +868,10 @@ export function cmdReview(root, argv) {
     console.log('--prepare：唯一写入口；仅在批准范围有效、最新证据通过且对应现有检查时重出包并写入新目标（范围摘要+代码指纹+最新通过证据 Run）与 review.md 骨架（不代写 reviewer 回执），且仍要求任务归属；条件不满足只报原因、不写目标；已有 review.md 不覆盖。');
     return 0;
   }
+  return withGitReadCache(() => ctxReview(root, flags, positionals));
+}
+
+function ctxReview(root, flags, positionals) {
   const task = resolveActiveTask(root, flags.task || positionals[0]);
   const config = readConfig(root);
   const req = reviewRequirement(root, task, config);
@@ -1085,7 +1112,8 @@ function closeTask(root, flags, idArg) {
   if (flags.force && !reason) fail('--force 必须同时给 --reason "为什么越过硬门"，会在 state 与 journal 留痕。');
   if (force && flags.commit && flags['no-commit']) fail('--commit 与 --no-commit 不能同时使用。');
   const wantCommit = shouldCommit(flags, config);
-  const validation = validateFinish(root, task, config, type);
+  // 校验阶段只读：同一命令内共享一次指纹与只读 Git 查询；写出 journal/归档/提交在作用域之外。
+  const validation = withGitReadCache(() => validateFinish(root, task, config, type));
   let forcedGaps = [];
   if (validation.errors.length > 0) {
     if (!force) {
@@ -1259,6 +1287,10 @@ export function cmdStatus(root, argv) {
     console.log('用法：trail status');
     return 0;
   }
+  return withGitReadCache(() => ctxStatus(root));
+}
+
+function ctxStatus(root) {
   const config = readConfig(root);
   const session = resolveSession();
   const locs = listActiveTaskLocations(root);
@@ -1530,6 +1562,10 @@ export function cmdDoctor(root, argv) {
     console.log('用法：trail doctor');
     return 0;
   }
+  return withGitReadCache(() => ctxDoctor(root));
+}
+
+function ctxDoctor(root) {
   const p = trailPaths(root);
   const config = readConfig(root);
   const rows = [];

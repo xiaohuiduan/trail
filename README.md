@@ -331,8 +331,10 @@ node install.mjs --target <项目> --uninstall    # 移除受管文件、AGENTS 
 ## 开发
 
 ```bash
-npm test                         # Node 内置测试（无第三方依赖；按文件并行跑全部 tests/*.test.mjs）
+npm test                         # Node 内置测试（无第三方依赖；scripts/run-tests.mjs 按重文件优先 + 16 并发跑全部 tests/*.test.mjs）
 npm run test:one                 # 只跑一个按用例拆分的测试文件（spec 报告器，便于定位）
+npm run test:order               # 查看重文件优先的调度顺序（只列出，不运行）
+# Node 18.19+/20.10+/21+ 才支持 --test-concurrency；更早版本会自动省略该参数、用默认并发
 node .trail/trail.mjs doctor     # 自检受管文件与运行环境
 node .trail/trail.mjs --help     # CLI 帮助
 node install.mjs --target .      # 在仓库根刷新自举 manifest
@@ -349,5 +351,6 @@ node install.mjs --target .      # 在仓库根刷新自举 manifest
 .zcode/                  ZCode 命令、三个子代理定义与 hooks 配置（仅选择 ZCode 时安装）
 bin/trail.mjs            全局 CLI 入口
 install.mjs              安装、升级、卸载与 Trellis 迁移
+scripts/run-tests.mjs    全量测试调度器（重文件优先 + 16 并发；临时包装文件在 os.tmpdir()，运行后清理）
 tests/                   Node 内置测试运行器端到端测试（重文件按用例拆分；*.helpers.mjs 为只读测试助手，不参与 runner）
 ```

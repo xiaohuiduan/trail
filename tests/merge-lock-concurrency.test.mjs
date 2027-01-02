@@ -30,7 +30,7 @@ test('merge 锁/重复启动/并发：活锁存在时拒绝；第二次进行中
   const repo = makeBase();
   try {
     writeScripts(repo, { 'check-base': 'node -e "console.log(\'base ok\')"', 'slow-check': 'node -e "setTimeout(() => console.log(\'slow done\'), 1200)"' });
-    setChecks(repo, [{ name: 'base', cmd: 'npm run check-base' }]);
+    setChecks(repo, [{ name: 'base', cmd: 'node -e "console.log(\'base ok\')"' }]);
     commitAll(repo, 'chore: base');
     const source = newSourceTask(repo, 'locky', { content: 'lock payload\n' });
     const sourceHead = git(repo, ['rev-parse', 'trail/locky']).stdout.trim();
@@ -71,7 +71,7 @@ test('merge 锁/重复启动/并发：活锁存在时拒绝；第二次进行中
     assert.equal(git(repo, ['rev-parse', 'main']).stdout.trim(), onto);
 
     // 3) 真实并发 / 重复启动：两个 trail merge 同时启动，只有一个拿到锁；不产生第二个候选或第二次合并。
-    const slowConfig = [{ name: 'slow', cmd: 'npm run slow-check' }];
+    const slowConfig = [{ name: 'slow', cmd: 'node -e "setTimeout(() => console.log(\'slow done\'), 1200)"' }];
     setChecks(repo, slowConfig);
     commitAll(repo, 'chore: slow check');
     const onto2 = git(repo, ['rev-parse', 'main']).stdout.trim();

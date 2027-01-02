@@ -33,7 +33,7 @@ test('merge 配置检查：合并后配置删掉基线检查/改弱命令/空 ch
       'check-base': 'node -e "console.log(\'base ok\')"',
       'check-extra': 'node -e "console.log(\'extra ok\')"',
     });
-    setChecks(repo, [{ name: 'base', cmd: 'npm run check-base' }]);
+    setChecks(repo, [{ name: 'base', cmd: 'node -e "console.log(\'base ok\')"' }]);
     commitAll(repo, 'chore: baseline config');
     const onto = git(repo, ['rev-parse', 'main']).stdout.trim();
     const source = newSourceTask(repo, 'cfg', {
@@ -60,7 +60,7 @@ test('merge 配置检查：合并后配置删掉基线检查/改弱命令/空 ch
     assert.equal(JSON.parse(runTrail(repo, ['merge', 'cfg', '--status', '--json']).stdout).state.status, 'regression');
 
     // 恢复空 checks 为删掉基线检查（仅保留另一个）：仍拒绝。
-    let cfg = { version: 1, checks: [{ name: 'extra', cmd: 'npm run check-extra' }] };
+    let cfg = { version: 1, checks: [{ name: 'extra', cmd: 'node -e "console.log(\'extra ok\')"' }] };
     fs.writeFileSync(path.join(cand, '.trail', 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
     commitAll(cand, 'chore: drop base check');
     r = runTrail(repo, ['merge', 'cfg', '--continue'], { env: envFor('main'), allowFail: true });
@@ -69,7 +69,7 @@ test('merge 配置检查：合并后配置删掉基线检查/改弱命令/空 ch
     assert.equal(git(repo, ['rev-parse', 'main']).stdout.trim(), onto);
 
     // 改弱基线命令（原 base 变成空操作）+ 新增额外检查：拒绝。
-    cfg = { version: 1, checks: [{ name: 'base', cmd: 'node -e "process.exit(0)"' }, { name: 'extra', cmd: 'npm run check-extra' }] };
+    cfg = { version: 1, checks: [{ name: 'base', cmd: 'node -e "process.exit(0)"' }, { name: 'extra', cmd: 'node -e "console.log(\'extra ok\')"' }] };
     fs.writeFileSync(path.join(cand, '.trail', 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
     commitAll(cand, 'chore: weaken base check');
     r = runTrail(repo, ['merge', 'cfg', '--continue'], { env: envFor('main'), allowFail: true });
@@ -85,7 +85,7 @@ test('merge 配置检查：合并后配置删掉基线检查/改弱命令/空 ch
     assert.equal(git(repo, ['rev-parse', 'main']).stdout.trim(), onto);
 
     // 恢复原基线配置并允许新增 extra：合并后两项都重验通过，才快进。
-    cfg = { version: 1, checks: [{ name: 'base', cmd: 'npm run check-base' }, { name: 'extra', cmd: 'npm run check-extra' }] };
+    cfg = { version: 1, checks: [{ name: 'base', cmd: 'node -e "console.log(\'base ok\')"' }, { name: 'extra', cmd: 'node -e "console.log(\'extra ok\')"' }] };
     fs.writeFileSync(path.join(cand, '.trail', 'config.json'), `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
     commitAll(cand, 'fix: restore baseline and add extra check');
     r = runTrail(repo, ['merge', 'cfg', '--continue'], { env: envFor('main') });

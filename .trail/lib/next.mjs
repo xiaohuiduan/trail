@@ -1,5 +1,6 @@
 import { clip } from './util.mjs';
 import { readConfig, listActiveTaskLocations } from './store.mjs';
+import { withGitReadCache } from './git.mjs';
 import {
   resolveSession,
   sessionLabel,
@@ -182,6 +183,11 @@ export function evaluateTaskNext(root, task, config, options = {}) {
  * 读命令不创建/修改 owner 文件，不读聊天历史，不用 state.next 路由。
  */
 export function evaluateNext(root, { config = readConfig(root), session = resolveSession() } = {}) {
+  // 只读判定：同一命令内共享一次指纹与只读 Git 查询（作用域退出即丢弃）。
+  return withGitReadCache(() => evaluateNextInner(root, { config, session }));
+}
+
+function evaluateNextInner(root, { config, session }) {
   const locs = listActiveTaskLocations(root);
   const local = locs.current;
   const owned = locs.all.filter((l) => ownerBelongsTo(l.ownerInfo, session));

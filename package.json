@@ -35,9 +35,10 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test tests/*.test.mjs",
+    "test": "node scripts/run-tests.mjs",
     "test:one": "node --test --test-reporter=spec tests/trail-install-doctor-reinstall.test.mjs",
-    "check": "node --test tests/*.test.mjs",
+    "check": "node scripts/run-tests.mjs",
+    "test:order": "node scripts/run-tests.mjs --list",
     "trail": "node .trail/trail.mjs",
     "docs:build": "npm --prefix docs run build",
     "docs:preview": "npm --prefix docs run preview"

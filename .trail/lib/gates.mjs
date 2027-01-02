@@ -9,7 +9,7 @@ import {
   scopeFingerprint as computeScopeFingerprint,
   isFilledDoc,
 } from './store.mjs';
-import { changedFiles, computeFingerprints, git } from './git.mjs';
+import { changedFiles, computeFingerprints, diffNameOnly } from './git.mjs';
 
 export function readTaskFile(task, name) {
   const f = path.join(task.dir, name);
@@ -42,10 +42,8 @@ export function reviewChangedFiles(root, task) {
   const files = new Set(changedFiles(root));
   const base = task && task.state && task.state.start_head ? String(task.state.start_head) : '';
   if (base) {
-    const r = git(root, ['-c', 'core.quotePath=false', 'diff', '--name-only', base], { allowFailure: true });
-    if (r.status === 0) {
-      for (const f of String(r.stdout || '').split(/\r?\n/)) if (f.trim()) files.add(f.trim());
-    }
+    const names = diffNameOnly(root, base);
+    if (names) for (const f of names) files.add(f);
   }
   return [...files].filter((f) => !isTaskRecordPath(f));
 }

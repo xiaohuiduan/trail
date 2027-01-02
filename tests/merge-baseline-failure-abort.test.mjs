@@ -30,7 +30,8 @@ test('merge 基线失败与空 checks：不创建可继续的候选，主分支/
   const repo = makeBase();
   try {
     writeScripts(repo, { 'check-base': 'node -e "process.exit(1)"' });
-    setChecks(repo, [{ name: 'base', cmd: 'npm run check-base' }]);
+    // 占位检查直接调用 node，避免每次 merge 多付一次 npm 启动开销。
+    setChecks(repo, [{ name: 'base', cmd: 'node -e "process.exit(1)"' }]);
     commitAll(repo, 'chore: failing baseline check');
     const source = newSourceTask(repo, 'baseline', { content: 'baseline payload\n' });
     const sourceHead = git(repo, ['rev-parse', 'trail/baseline']).stdout.trim();

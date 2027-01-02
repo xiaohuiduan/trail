@@ -29,14 +29,14 @@ import { BIN, envFor, lf, commitAll, makeBase, writeScripts, setChecks, resolveC
 test('merge 合并后回归：首次停在隔离区并拦截快进，修复并提交后 --continue 完整重验通过；基线被改弱时拒绝', () => {
   const repo = makeBase();
   try {
-    writeScripts(repo, { 'check-base': 'npm run type-check', 'check-extra': 'node -e "console.log(\'extra ok\')"' });
+    writeScripts(repo, { 'check-base': 'node --check src/app.js', 'check-extra': 'node -e "console.log(\'extra ok\')"' });
     setChecks(repo, [
-      { name: 'base', cmd: 'npm run check-base' },
-      { name: 'extra', cmd: 'npm run check-extra' },
+      { name: 'base', cmd: 'node --check src/app.js' },
+      { name: 'extra', cmd: 'node -e "console.log(\'extra ok\')"' },
     ]);
     commitAll(repo, 'chore: configure baseline + extra checks');
     // 来源分支只加文件：不冲突，但把主分支「回归检查」脚本改成失败（只在合并后失败）。
-    // 要让合并前主分支通过、合并后失败：来源修改 type-check 指向的 src/app.js，或修改 type-check 脚本。
+    // 要让合并前主分支通过、合并后失败：来源修改检查命令指向的 src/app.js。
     const source = newSourceTask(repo, 'regress', {
       content: 'regression payload\n',
       extraCommits: [

@@ -30,7 +30,7 @@ test('merge 检测移动与脏树：来源分支移动、主分支移动、主�
   const repo = makeBase();
   try {
     writeScripts(repo, { 'check-base': 'node --check src/app.js' });
-    setChecks(repo, [{ name: 'base', cmd: 'npm run check-base' }]);
+    setChecks(repo, [{ name: 'base', cmd: 'node --check src/app.js' }]);
     commitAll(repo, 'chore: base');
     const onto = git(repo, ['rev-parse', 'main']).stdout.trim();
     const source = newSourceTask(repo, 'moving', { content: 'moving payload\n' });
@@ -41,7 +41,7 @@ test('merge 检测移动与脏树：来源分支移动、主分支移动、主�
     // 先制造一个回归失败，停在隔离区以测试修复期间的移动。
     const regressed = newSourceTask(repo, 'movreg', { content: 'reg payload\n' });
     // 用源码回归让它合并后检查失败（不改 package.json 等受冻结测试入口，避免触发 M4 预检）。
-    // check-base 是 `npm run check-base` → `node --check src/app.js`，语法错误会让候选检查失败。
+    // 检查命令是 `node --check src/app.js`，语法错误会让候选检查失败。
     const wtReg = regressed.wt;
     write(wtReg, 'src/app.js', 'const answer = ;\n');
     commitAll(wtReg, 'chore: regress post-merge check');

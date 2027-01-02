@@ -123,9 +123,12 @@ export function exists(repo, relPath) {
 export function makeRepo({ install = false } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'trail-test-'));
   git(repo, ['init', '-b', 'main']);
-  git(repo, ['config', 'user.name', 'Trail Tester']);
-  git(repo, ['config', 'user.email', 'trail-tester@example.com']);
-  git(repo, ['config', 'commit.gpgsign', 'false']);
+  // 直接追加 .git/config 的三项配置，省掉 3 次 git 子进程；Git 读取结果与逐项 git config 相同。
+  fs.appendFileSync(
+    path.join(repo, '.git', 'config'),
+    '\n[user]\n\tname = Trail Tester\n\temail = trail-tester@example.com\n[commit]\n\tgpgsign = false\n',
+    'utf8',
+  );
   write(
     repo,
     'package.json',
